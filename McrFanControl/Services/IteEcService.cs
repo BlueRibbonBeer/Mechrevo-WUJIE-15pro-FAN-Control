@@ -26,6 +26,9 @@ public class IteEcService : IDisposable
     private const ushort AddrFan1RpmLo = 0x049C;
     private const ushort AddrFan2RpmHi = 0x049D;
     private const ushort AddrFan2RpmLo = 0x049E;
+    private const ushort AddrTempCpu = 0x041A; // TSR4: live CPU temperature (C); WMI TZ01_0 is frozen at 50.1C on this BIOS
+    private const ushort AddrTempAlt1 = 0x041C; // TSR6
+    private const ushort AddrTempAlt2 = 0x041E; // TSR8
 
     private static class Native
     {
@@ -182,6 +185,27 @@ public class IteEcService : IDisposable
                 return (true, (f1h << 8) | f1l, (f2h << 8) | f2l);
             }
             return (false, 0, 0);
+        }
+    }
+
+    public (bool Valid, double TempC, string Source) ReadCpuTempC()
+    {
+        lock (_lock)
+        {
+            if (!IsReady && !Open()) return (false, 0, "EC 未就绪");
+            if (ReadXramUnsafe(AddrTempCpu, out byte t4) &&
+                ReadXramUnsafe(AddrTempAlt1, out byte t6) &&
+                ReadXramUnsafe(AddrTempAlt2, out byte t8))
+            {
+                // Pick the hottest valid sensor among TSR4/TSR6/TSR8
+                int best = 0;
+                string src = "EC TSR4";
+                if (t4 is >= 15 and <= 115 && t4 >= best) { best = t4; src = "EC TSR4"; }
+                if (t6 is >= 15 and <= 115 && t6 > best) { best = t6; src = "EC TSR6"; }
+                if (t8 is >= 15 and <= 115 && t8 > best) { best = t8; src = "EC TSR8"; }
+                if (best > 0) return (true, best, src);
+            }
+            return (false, 0, "EC 温度无效");
         }
     }
 
