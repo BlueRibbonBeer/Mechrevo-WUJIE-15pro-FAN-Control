@@ -176,6 +176,12 @@ public partial class MainWindow : Window
             {
                 var snap = _sensors.ReadSnapshot();
                 var ecRpm = _iteEc.IsReady ? _iteEc.ReadFanRpm() : (Valid: false, Fan1Rpm: 0, Fan2Rpm: 0);
+                var ecTemp = _iteEc.IsReady ? _iteEc.ReadCpuTempC() : (Valid: false, TempC: 0.0, Source: "");
+                if (ecTemp.Valid)
+                {
+                    snap = snap with { CpuTempC = ecTemp.TempC, TempValid = true, TempSource = ecTemp.Source };
+                }
+
                 bool rpmValid = ecRpm.Valid;
                 int f1Rpm = ecRpm.Fan1Rpm;
                 int f2Rpm = ecRpm.Fan2Rpm;
@@ -198,7 +204,7 @@ public partial class MainWindow : Window
             if (snap.TempValid)
             {
                 TxtTemp.Text = $"{snap.CpuTempC:F1}";
-                TxtTempSource.Text = $"ACPI {snap.TempSource}";
+                TxtTempSource.Text = snap.TempSource;
                 CurveEditor.CurrentTemp = snap.CpuTempC;
             }
             else
