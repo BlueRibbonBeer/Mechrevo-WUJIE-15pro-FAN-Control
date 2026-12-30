@@ -116,6 +116,7 @@ public partial class MainWindow : Window
         ChkSafetyForceMax.IsChecked = s.SafetyForceMax;
         ChkMinimizeToTray.IsChecked = _config.MinimizeToTray;
         ChkRestoreOnExit.IsChecked = _config.RestoreAutoOnExit;
+        ChkAutoStart.IsChecked = AutoStartService.IsEnabled();
         UpdateStrategyLabels();
 
         switch (_config.Mode)
@@ -624,6 +625,31 @@ public partial class MainWindow : Window
     }
 
     private void BtnClearLog_Click(object sender, RoutedEventArgs e) => TxtLog.Clear();
+
+    private void BtnMore_Changed(object sender, RoutedEventArgs e)
+    {
+        bool open = BtnMore.IsChecked == true;
+        PanelMore.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+        BtnMore.Content = open ? "更多 ▴" : "更多 ▾";
+        if (WindowState == WindowState.Normal)
+        {
+            Height = open ? Math.Max(Height, 760) : Math.Min(Height, 640);
+        }
+    }
+
+    private void ChkAutoStart_Changed(object sender, RoutedEventArgs e)
+    {
+        if (!_uiReady) return;
+        bool enable = ChkAutoStart.IsChecked == true;
+        var (ok, msg) = AutoStartService.SetEnabled(enable);
+        AppendLog($"[{DateTime.Now:HH:mm:ss}] 开机自启: {msg}");
+        if (!ok)
+        {
+            _uiReady = false;
+            ChkAutoStart.IsChecked = !enable;
+            _uiReady = true;
+        }
+    }
 
     private void AppendLog(string message)
     {

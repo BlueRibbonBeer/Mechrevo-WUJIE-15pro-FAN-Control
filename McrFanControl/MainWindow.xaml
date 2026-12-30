@@ -3,8 +3,8 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:controls="clr-namespace:McrFanControl.Controls"
         Title="MCR Fan Control"
-        Width="1040" Height="740"
-        MinWidth="900" MinHeight="640"
+        Width="1040" Height="640"
+        MinWidth="900" MinHeight="560"
         WindowStartupLocation="CenterScreen"
         WindowStyle="None"
         AllowsTransparency="True"
@@ -96,7 +96,7 @@
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="*"/>
-                    <RowDefinition Height="122"/>
+                    <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
 
                 <!-- Hardware Info & Quick Actions -->
@@ -110,8 +110,33 @@
                     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                         <CheckBox x:Name="ChkSafeReadOnly" Content="仅监控(不写入)" Foreground="{DynamicResource WarnBrush}" VerticalAlignment="Center" Margin="0,0,12,0"
                                   Checked="ChkSafeReadOnly_Changed" Unchecked="ChkSafeReadOnly_Changed"/>
-                        <Button Content="只读探测 WMI" Style="{StaticResource ActionButtonStyle}" Margin="0,0,8,0" Click="BtnProbe_Click"/>
-                        <Button Content="恢复 EC 自动" Style="{StaticResource ActionButtonStyle}" Click="BtnRestoreAuto_Click"/>
+                        <Button Content="恢复 EC 自动" Style="{StaticResource ActionButtonStyle}" Margin="0,0,8,0" Click="BtnRestoreAuto_Click"/>
+                        <ToggleButton x:Name="BtnMore" Content="更多 ▾" FontSize="12" Padding="11,5" Cursor="Hand"
+                                      Foreground="{DynamicResource TextPrimary}" Background="{DynamicResource BgSubtle}"
+                                      BorderBrush="{DynamicResource BorderSubtle}" BorderThickness="1"
+                                      Checked="BtnMore_Changed" Unchecked="BtnMore_Changed">
+                            <ToggleButton.Template>
+                                <ControlTemplate TargetType="ToggleButton">
+                                    <Border x:Name="Bd" Background="{TemplateBinding Background}"
+                                            BorderBrush="{TemplateBinding BorderBrush}"
+                                            BorderThickness="{TemplateBinding BorderThickness}"
+                                            CornerRadius="6" Padding="{TemplateBinding Padding}">
+                                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                    </Border>
+                                    <ControlTemplate.Triggers>
+                                        <Trigger Property="IsMouseOver" Value="True">
+                                            <Setter TargetName="Bd" Property="Background" Value="{DynamicResource BgHover}"/>
+                                            <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource BorderStrong}"/>
+                                        </Trigger>
+                                        <Trigger Property="IsChecked" Value="True">
+                                            <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentSoftBg}"/>
+                                            <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource AccentSoftBorder}"/>
+                                            <Setter Property="Foreground" Value="{DynamicResource AccentText}"/>
+                                        </Trigger>
+                                    </ControlTemplate.Triggers>
+                                </ControlTemplate>
+                            </ToggleButton.Template>
+                        </ToggleButton>
                     </StackPanel>
                 </Grid>
 
@@ -326,16 +351,22 @@
                     </Border>
                 </Grid>
 
-                <!-- Diagnostic Log -->
-                <Border Grid.Row="4" Style="{StaticResource CardBorder}" Padding="12">
+                <!-- Collapsible "More" Panel (Auto-Start + WMI Probe + Diagnostic Log) -->
+                <Border x:Name="PanelMore" Grid.Row="4" Style="{StaticResource CardBorder}" Padding="12" Visibility="Collapsed">
                     <Grid>
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto"/>
-                            <RowDefinition Height="*"/>
+                            <RowDefinition Height="120"/>
                         </Grid.RowDefinitions>
-                        <Grid Grid.Row="0" Margin="0,0,0,6">
-                            <TextBlock Text="通信与策略日志" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondary}"/>
-                            <Button Content="清空日志" Style="{StaticResource ActionButtonStyle}" Padding="8,2" FontSize="11" HorizontalAlignment="Right" Click="BtnClearLog_Click"/>
+                        <Grid Grid.Row="0" Margin="0,0,0,8">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <CheckBox x:Name="ChkAutoStart" Content="开机自启（管理员计划任务，免 UAC 弹窗）"
+                                          VerticalAlignment="Center" Checked="ChkAutoStart_Changed" Unchecked="ChkAutoStart_Changed"/>
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                <Button Content="只读探测 WMI" Style="{StaticResource ActionButtonStyle}" Padding="9,3" FontSize="11" Margin="0,0,6,0" Click="BtnProbe_Click"/>
+                                <Button Content="清空日志" Style="{StaticResource ActionButtonStyle}" Padding="9,3" FontSize="11" Click="BtnClearLog_Click"/>
+                            </StackPanel>
                         </Grid>
                         <TextBox x:Name="TxtLog" Grid.Row="1"
                                  Background="{DynamicResource BgLog}" Foreground="{DynamicResource TextSecondary}"
