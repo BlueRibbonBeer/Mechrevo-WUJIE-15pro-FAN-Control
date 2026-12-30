@@ -669,6 +669,8 @@ public partial class MainWindow : Window
         }
     }
 
+    public void BringToFront() => RestoreFromTray();
+
     private void RestoreFromTray()
     {
         Show();
