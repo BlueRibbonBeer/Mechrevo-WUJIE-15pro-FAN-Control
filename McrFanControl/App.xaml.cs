@@ -1,0 +1,164 @@
+﻿using System.Runtime.InteropServices;
+using System.Windows;
+using McrFanControl.Services;
+
+namespace McrFanControl;
+
+public partial class App : Application
+{
+    [DllImport("kernel32.dll")]
+    private static extern bool AttachConsole(int dwProcessId);
+
+    private const int AttachParentProcess = -1;
+
+    protected override void OnStartup(StartupEventArgs e)
+    {
+        if (e.Args.Any(a => a.Equals("--self-test", StringComparison.OrdinalIgnoreCase) ||
+                            a.Equals("--test", StringComparison.OrdinalIgnoreCase)))
+        {
+            AttachConsole(AttachParentProcess);
+            var result = SelfTestService.Run();
+            foreach (var line in result.Lines)
+            {
+                Console.WriteLine(line);
+            }
+            Shutdown(result.AllPassed ? 0 : 1);
+            return;
+        }
+
+        if (e.Args.Any(a => a.Equals("--ec-dump", StringComparison.OrdinalIgnoreCase)))
+        {
+            AttachConsole(AttachParentProcess);
+            var ok = RunEcDump();
+            Shutdown(ok ? 0 : 1);
+            return;
+        }
+
+        if (e.Args.Any(a => a.Equals("--ec-probe", StringComparison.OrdinalIgnoreCase)))
+        {
+            AttachConsole(AttachParentProcess);
+            var lines = EcProbeService.RunReadOnlyChipProbe();
+            var outPath = System.IO.Path.Combine(AppContext.BaseDirectory, "ec_probe_report.txt");
+            System.IO.File.WriteAllLines(outPath, lines);
+            Shutdown(0);
+            return;
+        }
+
+        if (e.Args.Any(a => a.Equals("--ec-pwm-probe", StringComparison.OrdinalIgnoreCase)))
+        {
+            AttachConsole(AttachParentProcess);
+            var lines = EcProbeService.RunItePwmReadOnlyProbe();
+            var outPath = System.IO.Path.Combine(AppContext.BaseDirectory, "ec_pwm_report.txt");
+            System.IO.File.WriteAllLines(outPath, lines);
+            Shutdown(0);
+            return;
+        }
+
+        if (e.Args.Any(a => a.Equals("--ec-pwm-test", StringComparison.OrdinalIgnoreCase)))
+        {
+            AttachConsole(AttachParentProcess);
+            var lines = EcProbeService.RunItePwmWriteTest();
+            var outPath = System.IO.Path.Combine(AppContext.BaseDirectory, "ec_pwm_test_report.txt");
+            System.IO.File.WriteAllLines(outPath, lines);
+            Shutdown(0);
+            return;
+        }
+
+        if (e.Args.Any(a => a.Equals("--ec-trace", StringComparison.OrdinalIgnoreCase)))
+        {
+            AttachConsole(AttachParentProcess);
+            var lines = EcProbeService.RunIteOverwriteTrace();
+            var outPath = System.IO.Path.Combine(AppContext.BaseDirectory, "ec_trace_report.txt");
+            System.IO.File.WriteAllLines(outPath, lines);
+            Shutdown(0);
+            return;
+        }
+
+        base.OnStartup(e);
+        var main = new MainWindow();
+        MainWindow = main;
+        main.Show();
+    }
+
+    private static bool RunEcDump()
+    {
+        var outPath = System.IO.Path.Combine(AppContext.BaseDirectory, "ec_dump_report.txt");
+        var lines = new List<string>();
+        lines.Add($"=== PawnIO Read-Only EC RAM Dump ({DateTime.Now:yyyy-MM-dd HH:mm:ss}) ===");
+
+        using var ec = new PawnIoEcService();
+        if (!ec.Open())
+        {
+            lines.Add($"[FAIL] PawnIO open failed: {ec.LastError}");
+            System.IO.File.WriteAllLines(outPath, lines);
+            return false;
+        }
+
+        lines.Add("[PASS] PawnIO + LpcACPIEC.bin loaded successfully!");
+
+        using var wmi = new MifsWmiService();
+        bool wmiOk = wmi.Connect();
+        int origMode = 0;
+        if (wmiOk)
+        {
+            var m = wmi.GetPerformanceMode();
+            if (m.Success) origMode = m.Mode;
+            lines.Add($"[INFO] Original WMI 0x08 mode: {origMode}");
+        }
+
+        byte[]? DumpAndLog(string label)
+        {
+            var dump = ec.DumpEcRam(256);
+            if (dump == null)
+            {
+                lines.Add($"[FAIL] Dump '{label}' failed: {ec.LastError}");
+                return null;
+            }
+            int f1 = (dump[0x9B] << 8) | dump[0x9C];
+            int f2 = (dump[0x9D] << 8) | dump[0x9E];
+            lines.Add($"\n--- {label} | ITSM(0xE4)=0x{dump[0xE4]:X2} | ECTP(0xE7)={dump[0xE7]}C | F1={f1} RPM | F2={f2} RPM ---");
+            for (int row = 0; row < 256; row += 16)
+            {
+                var hex = string.Join(" ", Enumerable.Range(row, 16).Select(i => dump[i].ToString("X2")));
+                lines.Add($"0x{row:X2}: {hex}");
+            }
+            return dump;
+        }
+
+        var d0 = DumpAndLog("Baseline");
+        if (d0 == null)
+        {
+            System.IO.File.WriteAllLines(outPath, lines);
+            return false;
+        }
+
+        if (wmiOk)
+        {
+            byte[]? dQuiet = null, dPerf = null;
+            wmi.SetPerformanceMode(MifsWmiService.PerfModeQuiet);
+            Thread.Sleep(400);
+            dQuiet = DumpAndLog("Quiet (0x08=2)");
+
+            wmi.SetPerformanceMode(MifsWmiService.PerfModePerformance);
+            Thread.Sleep(400);
+            dPerf = DumpAndLog("Performance (0x08=1)");
+
+            wmi.SetPerformanceMode((byte)origMode);
+
+            if (dQuiet != null && dPerf != null)
+            {
+                lines.Add("\n=== Diff (Baseline vs Quiet vs Performance) ===");
+                for (int i = 0; i < 256; i++)
+                {
+                    if (d0[i] != dQuiet[i] || d0[i] != dPerf[i])
+                    {
+                        lines.Add($"  0x{i:X2}: Base=0x{d0[i]:X2} ({d0[i],3}) | Quiet=0x{dQuiet[i]:X2} ({dQuiet[i],3}) | Perf=0x{dPerf[i]:X2} ({dPerf[i],3})");
+                    }
+                }
+            }
+        }
+
+        System.IO.File.WriteAllLines(outPath, lines);
+        return true;
+    }
+}
