@@ -10,6 +10,12 @@ public partial class App : Application
     private static extern bool AttachConsole(int dwProcessId);
 
     private const int AttachParentProcess = -1;
+    private const string SingleInstanceMutexName = @"Global\McrFanControl_SingleInstance";
+    private const string ShowWindowEventName = @"Global\McrFanControl_ShowWindow";
+
+    private Mutex? _singleInstanceMutex;
+    private EventWaitHandle? _showWindowEvent;
+    private CancellationTokenSource? _activateCts;
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -74,10 +80,59 @@ public partial class App : Application
             return;
         }
 
+        // Enforce single instance for GUI launches
+        _singleInstanceMutex = new Mutex(true, SingleInstanceMutexName, out bool createdNew);
+        if (!createdNew)
+        {
+            try
+            {
+                using var evt = EventWaitHandle.OpenExisting(ShowWindowEventName);
+                evt.Set();
+            }
+            catch { }
+            _singleInstanceMutex.Dispose();
+            _singleInstanceMutex = null;
+            Shutdown(0);
+            return;
+        }
+
         base.OnStartup(e);
         var main = new MainWindow();
         MainWindow = main;
         main.Show();
+
+        // Listen for activation signals from subsequent launch attempts
+        _showWindowEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ShowWindowEventName);
+        _activateCts = new CancellationTokenSource();
+        var token = _activateCts.Token;
+        Task.Run(() =>
+        {
+            while (!token.IsCancellationRequested)
+            {
+                if (_showWindowEvent.WaitOne(250))
+                {
+                    Dispatcher.BeginInvoke(() =>
+                    {
+                        if (MainWindow is MainWindow mw)
+                            mw.BringToFront();
+                    });
+                }
+            }
+        }, token);
+    }
+
+    protected override void OnExit(ExitEventArgs e)
+    {
+        _activateCts?.Cancel();
+        _activateCts?.Dispose();
+        _showWindowEvent?.Dispose();
+        if (_singleInstanceMutex != null)
+        {
+            try { _singleInstanceMutex.ReleaseMutex(); } catch { }
+            _singleInstanceMutex.Dispose();
+            _singleInstanceMutex = null;
+        }
+        base.OnExit(e);
     }
 
     private static bool RunEcDump()
