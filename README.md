@@ -35,8 +35,11 @@
 # 构建 Release 版本
 dotnet build McrFanControl/McrFanControl.csproj -c Release
 
-# 发布自包含单目录版本
-dotnet publish McrFanControl/McrFanControl.csproj -c Release -r win-x64 --self-contained true -o publish
+# 发布精简版（依赖目标电脑已安装 .NET 11 Desktop Runtime）
+dotnet publish McrFanControl/McrFanControl.csproj -c Release -r win-x64 --self-contained false -o publish
+
+# 如需打包完整运行时（自包含版，体积较大）
+# dotnet publish McrFanControl/McrFanControl.csproj -c Release -r win-x64 --self-contained true -o publish
 ```
 
 ## 开源许可与致谢
