@@ -8,8 +8,8 @@ namespace McrFanControl.Services;
 /// powered by the signed PawnIO kernel driver and official LpcIO.bin module.
 /// Verified live on MECHREVO WUJIE15 PRO (T153_HPT_V03):
 ///   - CTR0 (0x1801): PWM full-scale cycle count (0x3F = 63)
-///   - DCR2 (0x1804): Fan 1 PWM duty register (0..CTR0)
-///   - DCR3 (0x1805): Fan 2 PWM duty register (0..CTR0)
+///   - DCR3 (0x1805): Fan 1 PWM duty register (0..CTR0)
+///   - DCR2 (0x1804): Fan 2 PWM duty register (0..CTR0)
 ///   - 0x049B..0x049C: Fan 1 RPM (big-endian u16)
 ///   - 0x049D..0x049E: Fan 2 RPM (big-endian u16)
 /// Note: The EC firmware naturally ramps DCR2/DCR3 back toward its own target over ~2-3s,
@@ -20,8 +20,8 @@ public class IteEcService : IDisposable
 {
     private const string PawnIoLibPath = @"C:\Program Files\PawnIO\PawnIOLib.dll";
     private const ushort AddrCtr0 = 0x1801;
-    private const ushort AddrFan1Dcr = 0x1804; // DCR2
-    private const ushort AddrFan2Dcr = 0x1805; // DCR3
+    private const ushort AddrFan1Dcr = 0x1805; // DCR3 (mapped to Fan 1 RPM 0x049B..0x049C)
+    private const ushort AddrFan2Dcr = 0x1804; // DCR2 (mapped to Fan 2 RPM 0x049D..0x049E)
     private const ushort AddrFan1RpmHi = 0x049B;
     private const ushort AddrFan1RpmLo = 0x049C;
     private const ushort AddrFan2RpmHi = 0x049D;
