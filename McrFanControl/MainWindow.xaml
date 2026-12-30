@@ -96,7 +96,6 @@
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="*"/>
-                    <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
 
                 <!-- Hardware Info & Quick Actions -->
@@ -351,31 +350,50 @@
                     </Border>
                 </Grid>
 
-                <!-- Collapsible "More" Panel (Auto-Start + WMI Probe + Diagnostic Log) -->
-                <Border x:Name="PanelMore" Grid.Row="4" Style="{StaticResource CardBorder}" Padding="12" Visibility="Collapsed">
-                    <Grid>
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto"/>
-                            <RowDefinition Height="120"/>
-                        </Grid.RowDefinitions>
-                        <Grid Grid.Row="0" Margin="0,0,0,8">
-                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                <CheckBox x:Name="ChkAutoStart" Content="开机自启（管理员计划任务，免 UAC 弹窗）"
-                                          VerticalAlignment="Center" Checked="ChkAutoStart_Changed" Unchecked="ChkAutoStart_Changed"/>
-                            </StackPanel>
-                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                                <Button Content="只读探测 WMI" Style="{StaticResource ActionButtonStyle}" Padding="9,3" FontSize="11" Margin="0,0,6,0" Click="BtnProbe_Click"/>
-                                <Button Content="清空日志" Style="{StaticResource ActionButtonStyle}" Padding="9,3" FontSize="11" Click="BtnClearLog_Click"/>
-                            </StackPanel>
-                        </Grid>
-                        <TextBox x:Name="TxtLog" Grid.Row="1"
-                                 Background="{DynamicResource BgLog}" Foreground="{DynamicResource TextSecondary}"
-                                 BorderBrush="{DynamicResource BorderSubtle}" BorderThickness="1"
-                                 FontFamily="Consolas" FontSize="11" Padding="6,4"
-                                 IsReadOnly="True" VerticalScrollBarVisibility="Auto"
-                                 TextWrapping="Wrap"/>
-                    </Grid>
-                </Border>
+                <!-- Floating "More" Popup (Auto-Start + WMI Probe + Diagnostic Log) -->
+                <Popup x:Name="PopupMore"
+                       PlacementTarget="{Binding ElementName=BtnMore}"
+                       Placement="Bottom"
+                       HorizontalOffset="-380"
+                       VerticalOffset="6"
+                       StaysOpen="False"
+                       AllowsTransparency="True"
+                       PopupAnimation="Fade"
+                       Closed="PopupMore_Closed">
+                    <Border Width="460"
+                            Background="{DynamicResource BgCard}"
+                            BorderBrush="{DynamicResource BorderStrong}"
+                            BorderThickness="1"
+                            CornerRadius="10"
+                            Padding="14">
+                        <Border.Effect>
+                            <DropShadowEffect Color="#000000" BlurRadius="18" ShadowDepth="4" Opacity="0.28"/>
+                        </Border.Effect>
+                        <StackPanel>
+                            <TextBlock Text="更多设置与日志" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}" Margin="0,0,0,10"/>
+
+                            <CheckBox x:Name="ChkAutoStart" Content="开机自启（管理员计划任务，免 UAC 弹窗）"
+                                      Margin="0,0,0,10" Checked="ChkAutoStart_Changed" Unchecked="ChkAutoStart_Changed"/>
+
+                            <Border Height="1" Background="{DynamicResource BorderSubtle}" Margin="0,0,0,10"/>
+
+                            <Grid Margin="0,0,0,6">
+                                <TextBlock Text="通信与策略日志" FontSize="12" Foreground="{DynamicResource TextSecondary}" VerticalAlignment="Center"/>
+                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                    <Button Content="只读探测 WMI" Style="{StaticResource ActionButtonStyle}" Padding="9,3" FontSize="11" Margin="0,0,6,0" Click="BtnProbe_Click"/>
+                                    <Button Content="清空日志" Style="{StaticResource ActionButtonStyle}" Padding="9,3" FontSize="11" Click="BtnClearLog_Click"/>
+                                </StackPanel>
+                            </Grid>
+
+                            <TextBox x:Name="TxtLog" Height="180"
+                                     Background="{DynamicResource BgLog}" Foreground="{DynamicResource TextSecondary}"
+                                     BorderBrush="{DynamicResource BorderSubtle}" BorderThickness="1"
+                                     FontFamily="Consolas" FontSize="11" Padding="6,4"
+                                     IsReadOnly="True" VerticalScrollBarVisibility="Auto"
+                                     TextWrapping="Wrap"/>
+                        </StackPanel>
+                    </Border>
+                </Popup>
             </Grid>
         </Grid>
     </Border>

@@ -629,12 +629,15 @@ public partial class MainWindow : Window
     private void BtnMore_Changed(object sender, RoutedEventArgs e)
     {
         bool open = BtnMore.IsChecked == true;
-        PanelMore.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+        PopupMore.IsOpen = open;
         BtnMore.Content = open ? "更多 ▴" : "更多 ▾";
-        if (WindowState == WindowState.Normal)
-        {
-            Height = open ? Math.Max(Height, 760) : Math.Min(Height, 640);
-        }
+    }
+
+    private void PopupMore_Closed(object? sender, EventArgs e)
+    {
+        if (BtnMore.IsChecked == true)
+            BtnMore.IsChecked = false;
+        BtnMore.Content = "更多 ▾";
     }
 
     private void ChkAutoStart_Changed(object sender, RoutedEventArgs e)
