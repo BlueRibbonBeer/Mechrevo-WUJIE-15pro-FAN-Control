@@ -94,6 +94,16 @@ public partial class MoreWindow : Window
 
     private void BtnClose_Click(object sender, RoutedEventArgs e) => Close();
 
+    protected override void OnKeyDown(System.Windows.Input.KeyEventArgs e)
+    {
+        if (e.Key == System.Windows.Input.Key.Escape)
+        {
+            e.Handled = true;
+            Close();
+        }
+        base.OnKeyDown(e);
+    }
+
     protected override void OnClosing(CancelEventArgs e)
     {
         // Hide instead of destroy; main window keeps a single instance.
