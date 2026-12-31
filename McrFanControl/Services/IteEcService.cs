@@ -172,16 +172,57 @@ public class IteEcService : IDisposable
         return true;
     }
 
-    private static Mutex? AcquireEcMutex()
+    // Shared named mutex coordinating EC access with other EC tools / ACPI.
+    private static readonly Mutex EcMutex = new(false, @"Global\Access_EC");
+
+    /// <summary>
+    /// Minimum non-zero duty (%) that reliably spins the fans. Below this the motors stall while
+    /// PWM is still asserted, which makes the EC firmware enter its fan-protection state and
+    /// continuously override DCR2/DCR3 (the "spin-stop-spin" pulsing).
+    /// </summary>
+    public const int MinSpinPercent = 25;
+
+    /// <summary>Turns 0 into 0 (intentional stop) and floors any non-zero target to MinSpinPercent.</summary>
+    public static int ApplyDutyFloor(int percent)
     {
+        percent = Math.Clamp(percent, 0, 100);
+        return percent == 0 ? 0 : Math.Max(percent, MinSpinPercent);
+    }
+
+    /// <summary>
+    /// Runs <paramref name="body"/> while holding <c>Global\Access_EC</c> (up to 200ms).
+    /// The mutex is always released on the acquiring thread - disposing a mutex without releasing
+    /// it leaves it "abandoned", which previously made every later WaitOne time out and turned
+    /// EC access into unguarded concurrent I/O.
+    /// </summary>
+    private static T WithEcMutex<T>(Func<T> body)
+    {
+        bool acquired = false;
         try
         {
-            var m = new Mutex(false, @"Global\Access_EC");
-            if (m.WaitOne(200)) return m;
-            m.Dispose();
+            acquired = EcMutex.WaitOne(200);
+        }
+        catch (AbandonedMutexException)
+        {
+            acquired = true; // ownership is granted together with the exception
+        }
+        catch (ObjectDisposedException)
+        {
+            return body();
         }
         catch { }
-        return null;
+
+        try
+        {
+            return body();
+        }
+        finally
+        {
+            if (acquired)
+            {
+                try { EcMutex.ReleaseMutex(); } catch { }
+            }
+        }
     }
 
     public (bool Valid, int Fan1Rpm, int Fan2Rpm) ReadFanRpm()
@@ -189,15 +230,17 @@ public class IteEcService : IDisposable
         lock (_lock)
         {
             if (!IsReady && !Open()) return (false, 0, 0);
-            using var mutex = AcquireEcMutex();
-            if (ReadXramUnsafe(AddrFan1RpmHi, out byte f1h) &&
-                ReadXramUnsafe(AddrFan1RpmLo, out byte f1l) &&
-                ReadXramUnsafe(AddrFan2RpmHi, out byte f2h) &&
-                ReadXramUnsafe(AddrFan2RpmLo, out byte f2l))
+            return WithEcMutex(() =>
             {
-                return (true, (f1h << 8) | f1l, (f2h << 8) | f2l);
-            }
-            return (false, 0, 0);
+                if (ReadXramUnsafe(AddrFan1RpmHi, out byte f1h) &&
+                    ReadXramUnsafe(AddrFan1RpmLo, out byte f1l) &&
+                    ReadXramUnsafe(AddrFan2RpmHi, out byte f2h) &&
+                    ReadXramUnsafe(AddrFan2RpmLo, out byte f2l))
+                {
+                    return (true, (f1h << 8) | f1l, (f2h << 8) | f2l);
+                }
+                return (false, 0, 0);
+            });
         }
     }
 
@@ -206,20 +249,22 @@ public class IteEcService : IDisposable
         lock (_lock)
         {
             if (!IsReady && !Open()) return (false, 0, "EC 未就绪");
-            using var mutex = AcquireEcMutex();
-            if (ReadXramUnsafe(AddrTempCpu, out byte t4) &&
-                ReadXramUnsafe(AddrTempAlt1, out byte t6) &&
-                ReadXramUnsafe(AddrTempAlt2, out byte t8))
+            return WithEcMutex(() =>
             {
-                // Pick the hottest valid sensor among TSR4/TSR6/TSR8
-                int best = 0;
-                string src = "EC TSR4";
-                if (t4 is >= 15 and <= 115 && t4 >= best) { best = t4; src = "EC TSR4"; }
-                if (t6 is >= 15 and <= 115 && t6 > best) { best = t6; src = "EC TSR6"; }
-                if (t8 is >= 15 and <= 115 && t8 > best) { best = t8; src = "EC TSR8"; }
-                if (best > 0) return (true, best, src);
-            }
-            return (false, 0, "EC 温度无效");
+                if (ReadXramUnsafe(AddrTempCpu, out byte t4) &&
+                    ReadXramUnsafe(AddrTempAlt1, out byte t6) &&
+                    ReadXramUnsafe(AddrTempAlt2, out byte t8))
+                {
+                    // Pick the hottest valid sensor among TSR4/TSR6/TSR8
+                    int best = 0;
+                    string src = "EC TSR4";
+                    if (t4 is >= 15 and <= 115 && t4 >= best) { best = t4; src = "EC TSR4"; }
+                    if (t6 is >= 15 and <= 115 && t6 > best) { best = t6; src = "EC TSR6"; }
+                    if (t8 is >= 15 and <= 115 && t8 > best) { best = t8; src = "EC TSR8"; }
+                    if (best > 0) return (true, (double)best, src);
+                }
+                return (false, 0.0, "EC 温度无效");
+            });
         }
     }
 
@@ -228,49 +273,101 @@ public class IteEcService : IDisposable
         lock (_lock)
         {
             if (!IsReady && !Open()) return (false, 0, 0);
-            using var mutex = AcquireEcMutex();
-            if (ReadXramUnsafe(AddrFan1Dcr, out byte d1) &&
-                ReadXramUnsafe(AddrFan2Dcr, out byte d2))
+            return WithEcMutex(() =>
             {
-                int p1 = (int)Math.Round(Math.Clamp(d1 * 100.0 / PwmMax, 0, 100));
-                int p2 = (int)Math.Round(Math.Clamp(d2 * 100.0 / PwmMax, 0, 100));
-                return (true, p1, p2);
-            }
-            return (false, 0, 0);
+                if (ReadXramUnsafe(AddrFan1Dcr, out byte d1) &&
+                    ReadXramUnsafe(AddrFan2Dcr, out byte d2))
+                {
+                    int p1 = (int)Math.Round(Math.Clamp(d1 * 100.0 / PwmMax, 0, 100));
+                    int p2 = (int)Math.Round(Math.Clamp(d2 * 100.0 / PwmMax, 0, 100));
+                    return (true, p1, p2);
+                }
+                return (false, 0, 0);
+            });
         }
     }
 
     public bool SetFanDuty(int fan1Percent, int fan2Percent)
     {
+        int f1 = ApplyDutyFloor(fan1Percent);
+        int f2 = ApplyDutyFloor(fan2Percent);
         lock (_lock)
         {
             if (!IsReady && !Open()) return false;
-            using var mutex = AcquireEcMutex();
-            byte raw1 = (byte)Math.Clamp((int)Math.Round(fan1Percent * PwmMax / 100.0), 0, PwmMax);
-            byte raw2 = (byte)Math.Clamp((int)Math.Round(fan2Percent * PwmMax / 100.0), 0, PwmMax);
-            bool ok1 = WriteXramUnsafe(AddrFan1Dcr, raw1);
-            bool ok2 = WriteXramUnsafe(AddrFan2Dcr, raw2);
-            return ok1 && ok2;
+            return WithEcMutex(() =>
+            {
+                byte raw1 = (byte)Math.Clamp((int)Math.Round(f1 * PwmMax / 100.0), 0, PwmMax);
+                byte raw2 = (byte)Math.Clamp((int)Math.Round(f2 * PwmMax / 100.0), 0, PwmMax);
+                bool ok1 = WriteXramUnsafe(AddrFan1Dcr, raw1);
+                bool ok2 = WriteXramUnsafe(AddrFan2Dcr, raw2);
+                return ok1 && ok2;
+            });
+        }
+    }
+
+    // --- EC takeover detection ---
+    private long _overrideStrikes;
+    /// <summary>True once the EC firmware has been caught overwriting our duty after the write.</summary>
+    public bool IsEcFighting => Volatile.Read(ref _overrideStrikes) >= 4;
+
+    public void ClearFightState() => Interlocked.Exchange(ref _overrideStrikes, 0);
+
+    private bool ReadBackMatchesHold()
+    {
+        int f1 = ApplyDutyFloor(_holdFan1);
+        int f2 = ApplyDutyFloor(_holdFan2);
+        byte exp1 = (byte)Math.Clamp((int)Math.Round(f1 * PwmMax / 100.0), 0, PwmMax);
+        byte exp2 = (byte)Math.Clamp((int)Math.Round(f2 * PwmMax / 100.0), 0, PwmMax);
+        lock (_lock)
+        {
+            if (!IsReady) return true;
+            return WithEcMutex(() =>
+            {
+                if (!ReadXramUnsafe(AddrFan1Dcr, out byte d1)) return true;
+                if (!ReadXramUnsafe(AddrFan2Dcr, out byte d2)) return true;
+                // Allow 1 LSB of tolerance; a real EC takeover writes a clearly different value.
+                return Math.Abs(d1 - exp1) <= 1 && Math.Abs(d2 - exp2) <= 1;
+            });
         }
     }
 
     public void StartHold(int fan1Percent, int fan2Percent, int intervalMs = 30)
     {
-        _holdFan1 = Math.Clamp(fan1Percent, 0, 100);
-        _holdFan2 = Math.Clamp(fan2Percent, 0, 100);
+        _holdFan1 = ApplyDutyFloor(fan1Percent);
+        _holdFan2 = ApplyDutyFloor(fan2Percent);
 
         if (_holdActive && _holdThread is { IsAlive: true })
             return;
 
+        Interlocked.Exchange(ref _overrideStrikes, 0);
         _holdActive = true;
         _holdThread = new Thread(() =>
         {
             int sleep = Math.Clamp(intervalMs, 20, 200);
+            int iter = 0;
             while (_holdActive && !_disposed)
             {
                 if (IsReady)
                     SetFanDuty(_holdFan1, _holdFan2);
-                Thread.Sleep(sleep);
+
+                // Every ~120ms: write -> short settle -> read back. If the EC overwrote our duty
+                // in the meantime, count a strike; 4 in a row (~0.5s) means EC took over.
+                if (++iter % 4 == 0 && IsReady)
+                {
+                    Thread.Sleep(sleep / 2);
+                    if (_holdActive && !_disposed)
+                    {
+                        if (ReadBackMatchesHold())
+                            Interlocked.Exchange(ref _overrideStrikes, 0);
+                        else
+                            Interlocked.Increment(ref _overrideStrikes);
+                    }
+                    Thread.Sleep(sleep - sleep / 2);
+                }
+                else
+                {
+                    Thread.Sleep(sleep);
+                }
             }
         })
         {

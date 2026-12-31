@@ -87,3 +87,20 @@
 - **自包含 vs 精简版**：`--self-contained true` 会把约 150 MB 的 `.NET 11` 运行时打包进去（安装包约 53 MB）；本项目默认使用 `--self-contained false`（安装包约 **2.15 MB**），目标电脑需安装 `.NET 11 Desktop Runtime`。
 - **单实例控制**：GUI 启动使用 `Global\McrFanControl_SingleInstance` 互斥体 + `EventWaitHandle` 唤醒已有窗口（`--self-test` 等 CLI 参数不受限制）。
 - **开机自启**：因程序需要管理员权限（`requireAdministrator`），改用 Windows **计划任务**（`ONLOGON` + `RL HIGHEST`），避免开机弹 UAC。
+
+---
+
+## 9. EC 固件进入“主动抢占”状态导致手动调速周期性一抽一抽
+
+- **现象**：固定转速模式刚开始正常，约 30–90 秒后双风扇周期性从目标转速掉到 100–400 RPM 又恢复（转一下停一下），高档（89%/100%）和低档都会出现，重启程序无效。
+- **实测排查**：
+  - 仅用 WMI `0x0D` 只读观察 RPM 即可复现，与观察工具无关。
+  - 故障期间保活线程 30ms 写入全部成功、无卡顿、无互斥锁超时，`DCR` 回读一直是目标值，但转速掉到接近 0 ——说明 EC 固件在两次写入之间以更高频率把 `DCR2/DCR3` 覆盖回它自己的目标值。
+  - 触发：长时间低占空比导致风扇失速（实测 10% 时 RPM 归零）后，EC 进入风扇保护/主动控制状态并**跨程序重启保留**。
+  - 恢复：停止手动保活让 EC 自动温控运行约 60 秒，并切换一次 WMI `0x08` 风扇模式（静音/均衡/狂暴），EC 即退出抢占，之后 30ms 保活 100 秒完全稳定。
+- **解决**：
+  - 非零目标占空比强制下限 **25%**（`IteEcService.MinSpinPercent`，`ApplyDutyFloor`；0% 仍表示停转），避免低占空比堵转触发 EC 保护。
+  - 保活线程每 ~120ms 做“写入 → 回读校验”，连续 4 次发现被 EC 覆盖则判定抢占；`MainWindow` 自动暂停保活、切换 WMI 模式复位 EC，3 秒后重新接管；若 60 秒内复发则改为交还 EC 自动运行 60 秒再接管，并写入日志提示。
+  - 顺带修复 `Global\Access_EC` 互斥锁只在 `WaitOne` 后直接 `Dispose` 而不 `ReleaseMutex` 的问题（遗留为 abandoned 会导致后续 `WaitOne` 全部超时、I2EC 访问失去保护）。
+
+---
