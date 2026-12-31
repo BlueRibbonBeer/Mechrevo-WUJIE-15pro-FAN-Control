@@ -27,6 +27,7 @@ public partial class MainWindow : Window
     private bool _shownTrayBalloon;
     private int _isPolling;
     private byte _lastAppliedPerfMode = 0xFF;
+    private MoreWindow? _moreWindow;
 
     public MainWindow()
     {
@@ -122,7 +123,6 @@ public partial class MainWindow : Window
         ChkSafetyForceMax.IsChecked = s.SafetyForceMax;
         ChkMinimizeToTray.IsChecked = _config.MinimizeToTray;
         ChkRestoreOnExit.IsChecked = _config.RestoreAutoOnExit;
-        ChkAutoStart.IsChecked = AutoStartService.IsEnabled();
         UpdateStrategyLabels();
 
         switch (_config.Mode)
@@ -242,6 +242,9 @@ public partial class MainWindow : Window
                 TxtFan2Rpm.Text = "--";
                 _trayService.UpdateTooltip($"MCR Fan Control | {snap.CpuTempC:F0}°C");
             }
+
+            // Tray icon spins with the real fan speed (static when fans are stopped / unreadable)
+            _trayService.SetSpinSpeed(rpmValid ? Math.Max(f1Rpm, f2Rpm) : 0);
 
             ApplyControlStrategy(snap);
         }
@@ -638,40 +641,53 @@ public partial class MainWindow : Window
         _lastAppliedPerfMode = MifsWmiService.PerfModeBalanced;
     }
 
-    private void BtnClearLog_Click(object sender, RoutedEventArgs e) => TxtLog.Clear();
+    // ----- "More" centered dialog -----
+
+    private MoreWindow EnsureMoreWindow()
+    {
+        if (_moreWindow != null) return _moreWindow;
+
+        _moreWindow = new MoreWindow(this);
+        _moreWindow.SetAutoStartChecked(AutoStartService.IsEnabled());
+        _moreWindow.ProbeRequested += () => BtnProbe_Click(this, new RoutedEventArgs());
+        _moreWindow.AutoStartChanged += enable =>
+        {
+            var (ok, msg) = AutoStartService.SetEnabled(enable);
+            AppendLog($"[{DateTime.Now:HH:mm:ss}] 开机自启: {msg}");
+            if (!ok)
+                _moreWindow?.SetAutoStartChecked(!enable);
+        };
+        _moreWindow.Hidden += () =>
+        {
+            if (BtnMore.IsChecked == true)
+                BtnMore.IsChecked = false;
+            BtnMore.Content = "更多 ▾";
+        };
+        return _moreWindow;
+    }
 
     private void BtnMore_Changed(object sender, RoutedEventArgs e)
     {
         bool open = BtnMore.IsChecked == true;
-        PopupMore.IsOpen = open;
         BtnMore.Content = open ? "更多 ▴" : "更多 ▾";
-    }
-
-    private void PopupMore_Closed(object? sender, EventArgs e)
-    {
-        if (BtnMore.IsChecked == true)
-            BtnMore.IsChecked = false;
-        BtnMore.Content = "更多 ▾";
-    }
-
-    private void ChkAutoStart_Changed(object sender, RoutedEventArgs e)
-    {
-        if (!_uiReady) return;
-        bool enable = ChkAutoStart.IsChecked == true;
-        var (ok, msg) = AutoStartService.SetEnabled(enable);
-        AppendLog($"[{DateTime.Now:HH:mm:ss}] 开机自启: {msg}");
-        if (!ok)
+        if (open)
         {
-            _uiReady = false;
-            ChkAutoStart.IsChecked = !enable;
-            _uiReady = true;
+            var win = EnsureMoreWindow();
+            // Re-center on the main window every time it is opened
+            if (win.IsVisible)
+                win.Hide();
+            win.Show();
+            win.Activate();
+        }
+        else
+        {
+            _moreWindow?.Hide();
         }
     }
 
     private void AppendLog(string message)
     {
-        TxtLog.AppendText(message + Environment.NewLine);
-        TxtLog.ScrollToEnd();
+        EnsureMoreWindow().AppendLog(message);
     }
 
     // Custom title bar actions & tray management
