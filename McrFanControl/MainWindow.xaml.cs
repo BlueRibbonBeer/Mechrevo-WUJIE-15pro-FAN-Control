@@ -647,7 +647,7 @@ public partial class MainWindow : Window
     {
         if (_moreWindow != null) return _moreWindow;
 
-        _moreWindow = new MoreWindow(this);
+        _moreWindow = new MoreWindow();
         _moreWindow.SetAutoStartChecked(AutoStartService.IsEnabled());
         _moreWindow.ProbeRequested += () => BtnProbe_Click(this, new RoutedEventArgs());
         _moreWindow.AutoStartChanged += enable =>
@@ -676,8 +676,7 @@ public partial class MainWindow : Window
             // Re-center on the main window every time it is opened
             if (win.IsVisible)
                 win.Hide();
-            win.Show();
-            win.Activate();
+            win.ShowCentered(this);
         }
         else
         {

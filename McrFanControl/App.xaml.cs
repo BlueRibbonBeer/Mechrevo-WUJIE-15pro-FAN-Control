@@ -107,7 +107,22 @@ public partial class App : Application
         }
 
         base.OnStartup(e);
-        var main = new MainWindow();
+        System.Windows.Application.Current.DispatcherUnhandledException += (_, ex) =>
+            LogUnhandled(ex.Exception, "Dispatcher");
+        AppDomain.CurrentDomain.UnhandledException += (_, ex) =>
+            LogUnhandled(ex.ExceptionObject as Exception ?? new Exception(ex.ExceptionObject?.ToString() ?? "unknown"), "AppDomain");
+        MainWindow main;
+        try
+        {
+            main = new MainWindow();
+        }
+        catch (Exception ex)
+        {
+            LogUnhandled(ex, "Startup");
+            MessageBox.Show(ex.ToString(), "MCR Fan Control 启动失败");
+            Shutdown(1);
+            return;
+        }
         MainWindow = main;
         main.Show();
 
@@ -143,6 +158,17 @@ public partial class App : Application
             _singleInstanceMutex = null;
         }
         base.OnExit(e);
+    }
+
+    private static void LogUnhandled(Exception ex, string source)
+    {
+        try
+        {
+            System.IO.File.AppendAllText(
+                System.IO.Path.Combine(AppContext.BaseDirectory, "error.log"),
+                $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] [{source}]{Environment.NewLine}{ex}{Environment.NewLine}{new string('-', 60)}{Environment.NewLine}");
+        }
+        catch { }
     }
 
     private static bool RunEcDump()

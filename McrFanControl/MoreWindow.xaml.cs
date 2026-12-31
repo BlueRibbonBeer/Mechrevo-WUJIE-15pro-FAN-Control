@@ -17,11 +17,31 @@ public partial class MoreWindow : Window
     public event Action<bool>? AutoStartChanged;
     public event Action? Hidden;
 
-    public MoreWindow(Window owner)
+    public MoreWindow()
     {
         InitializeComponent();
-        Owner = owner;
         UpdateLogCount();
+    }
+
+    /// <summary>
+    /// Shows the dialog centered on the main window. The Owner can only be assigned once the
+    /// owner window has been shown, so it is set here rather than in the constructor.
+    /// </summary>
+    public void ShowCentered(Window owner)
+    {
+        try
+        {
+            if (Owner != owner)
+                Owner = owner;
+            WindowStartupLocation = WindowStartupLocation.CenterOwner;
+        }
+        catch
+        {
+            // Owner switch not allowed (window already shown once) - center on screen instead
+            WindowStartupLocation = WindowStartupLocation.CenterScreen;
+        }
+        Show();
+        Activate();
     }
 
     /// <summary>Appends a log line, keeping at most <see cref="MaxLogLines"/> lines in the box.</summary>
