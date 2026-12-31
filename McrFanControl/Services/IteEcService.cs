@@ -254,7 +254,7 @@ public class IteEcService : IDisposable
         }
     }
 
-    public void StartHold(int fan1Percent, int fan2Percent, int intervalMs = 60)
+    public void StartHold(int fan1Percent, int fan2Percent, int intervalMs = 30)
     {
         _holdFan1 = Math.Clamp(fan1Percent, 0, 100);
         _holdFan2 = Math.Clamp(fan2Percent, 0, 100);

@@ -80,6 +80,16 @@ public partial class App : Application
             return;
         }
 
+        if (e.Args.Any(a => a.Equals("--ec-xram-scan", StringComparison.OrdinalIgnoreCase)))
+        {
+            AttachConsole(AttachParentProcess);
+            var lines = EcProbeService.RunXramReadOnlyScan();
+            var outPath = System.IO.Path.Combine(AppContext.BaseDirectory, "ec_xram_report.txt");
+            System.IO.File.WriteAllLines(outPath, lines);
+            Shutdown(0);
+            return;
+        }
+
         // Enforce single instance for GUI launches
         _singleInstanceMutex = new Mutex(true, SingleInstanceMutexName, out bool createdNew);
         if (!createdNew)
