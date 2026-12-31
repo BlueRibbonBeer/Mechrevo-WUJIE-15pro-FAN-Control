@@ -172,11 +172,24 @@ public class IteEcService : IDisposable
         return true;
     }
 
+    private static Mutex? AcquireEcMutex()
+    {
+        try
+        {
+            var m = new Mutex(false, @"Global\Access_EC");
+            if (m.WaitOne(200)) return m;
+            m.Dispose();
+        }
+        catch { }
+        return null;
+    }
+
     public (bool Valid, int Fan1Rpm, int Fan2Rpm) ReadFanRpm()
     {
         lock (_lock)
         {
             if (!IsReady && !Open()) return (false, 0, 0);
+            using var mutex = AcquireEcMutex();
             if (ReadXramUnsafe(AddrFan1RpmHi, out byte f1h) &&
                 ReadXramUnsafe(AddrFan1RpmLo, out byte f1l) &&
                 ReadXramUnsafe(AddrFan2RpmHi, out byte f2h) &&
@@ -193,6 +206,7 @@ public class IteEcService : IDisposable
         lock (_lock)
         {
             if (!IsReady && !Open()) return (false, 0, "EC 未就绪");
+            using var mutex = AcquireEcMutex();
             if (ReadXramUnsafe(AddrTempCpu, out byte t4) &&
                 ReadXramUnsafe(AddrTempAlt1, out byte t6) &&
                 ReadXramUnsafe(AddrTempAlt2, out byte t8))
@@ -214,6 +228,7 @@ public class IteEcService : IDisposable
         lock (_lock)
         {
             if (!IsReady && !Open()) return (false, 0, 0);
+            using var mutex = AcquireEcMutex();
             if (ReadXramUnsafe(AddrFan1Dcr, out byte d1) &&
                 ReadXramUnsafe(AddrFan2Dcr, out byte d2))
             {
@@ -230,6 +245,7 @@ public class IteEcService : IDisposable
         lock (_lock)
         {
             if (!IsReady && !Open()) return false;
+            using var mutex = AcquireEcMutex();
             byte raw1 = (byte)Math.Clamp((int)Math.Round(fan1Percent * PwmMax / 100.0), 0, PwmMax);
             byte raw2 = (byte)Math.Clamp((int)Math.Round(fan2Percent * PwmMax / 100.0), 0, PwmMax);
             bool ok1 = WriteXramUnsafe(AddrFan1Dcr, raw1);
@@ -238,7 +254,7 @@ public class IteEcService : IDisposable
         }
     }
 
-    public void StartHold(int fan1Percent, int fan2Percent, int intervalMs = 8)
+    public void StartHold(int fan1Percent, int fan2Percent, int intervalMs = 60)
     {
         _holdFan1 = Math.Clamp(fan1Percent, 0, 100);
         _holdFan2 = Math.Clamp(fan2Percent, 0, 100);
@@ -249,7 +265,7 @@ public class IteEcService : IDisposable
         _holdActive = true;
         _holdThread = new Thread(() =>
         {
-            int sleep = Math.Clamp(intervalMs, 2, 50);
+            int sleep = Math.Clamp(intervalMs, 20, 200);
             while (_holdActive && !_disposed)
             {
                 if (IsReady)
@@ -259,7 +275,7 @@ public class IteEcService : IDisposable
         })
         {
             IsBackground = true,
-            Priority = ThreadPriority.Highest,
+            Priority = ThreadPriority.Normal,
             Name = "MCR-IT5570-PwmHold"
         };
         _holdThread.Start();

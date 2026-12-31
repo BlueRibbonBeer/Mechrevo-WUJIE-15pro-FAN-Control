@@ -12,6 +12,7 @@ public partial class MainWindow : Window
     private readonly ConfigService _configService = new();
     private readonly MifsWmiService _wmi = new();
     private readonly IteEcService _iteEc = new();
+    private readonly AmdTctlService _amdTctl = new();
     private readonly SensorService _sensors = new();
     private readonly FanCurveEngine _curveEngine = new();
     private readonly ThemeService _themeService = new();
@@ -48,6 +49,11 @@ public partial class MainWindow : Window
 
         bool wmiConnected = _wmi.Connect();
         bool ecConnected = _iteEc.Open();
+        bool tctlConnected = _amdTctl.Open();
+        if (tctlConnected)
+        {
+            AppendLog($"[{DateTime.Now:HH:mm:ss}] 已启用 AMD Ryzen Tctl 温度读取 (SMN 0x00059800)");
+        }
         if (ecConnected)
         {
             TxtWmiBadge.Text = $"IT5570 PWM 直控 (0..{_iteEc.PwmMax})";
@@ -177,10 +183,18 @@ public partial class MainWindow : Window
             {
                 var snap = _sensors.ReadSnapshot();
                 var ecRpm = _iteEc.IsReady ? _iteEc.ReadFanRpm() : (Valid: false, Fan1Rpm: 0, Fan2Rpm: 0);
-                var ecTemp = _iteEc.IsReady ? _iteEc.ReadCpuTempC() : (Valid: false, TempC: 0.0, Source: "");
-                if (ecTemp.Valid)
+                var tctl = _amdTctl.IsReady ? _amdTctl.ReadTctlC() : (Valid: false, TempC: 0.0, Raw: 0u);
+                if (tctl.Valid)
                 {
-                    snap = snap with { CpuTempC = ecTemp.TempC, TempValid = true, TempSource = ecTemp.Source };
+                    snap = snap with { CpuTempC = tctl.TempC, TempValid = true, TempSource = "AMD Tctl" };
+                }
+                else
+                {
+                    var ecTemp = _iteEc.IsReady ? _iteEc.ReadCpuTempC() : (Valid: false, TempC: 0.0, Source: "");
+                    if (ecTemp.Valid)
+                    {
+                        snap = snap with { CpuTempC = ecTemp.TempC, TempValid = true, TempSource = ecTemp.Source };
+                    }
                 }
 
                 bool rpmValid = ecRpm.Valid;
@@ -352,7 +366,7 @@ public partial class MainWindow : Window
 
     private void StartOrUpdatePwmHold(int fan1Percent, int fan2Percent)
     {
-        _iteEc.StartHold(fan1Percent, fan2Percent, intervalMs: 8);
+        _iteEc.StartHold(fan1Percent, fan2Percent, intervalMs: 60);
     }
 
     private void StopPwmHold()
@@ -739,6 +753,7 @@ public partial class MainWindow : Window
         _configService.Save(_config);
         _trayService.Dispose();
         _themeService.Dispose();
+        _amdTctl.Dispose();
         _iteEc.Dispose();
         _wmi.Dispose();
     }
