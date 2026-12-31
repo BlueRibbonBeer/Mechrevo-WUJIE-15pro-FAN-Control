@@ -87,6 +87,15 @@ public static class SelfTestService
             Assert("IT5570 Direct PWM Duty Read", ecDuty.Valid, $"DCR2={ecDuty.Fan1Percent}%, DCR3={ecDuty.Fan2Percent}%");
         }
 
+        // 2c. AMD Ryzen Tctl (SMN 0x00059800) check
+        using var amdTctl = new AmdTctlService();
+        bool tctlOk = amdTctl.Open();
+        if (tctlOk)
+        {
+            var tctl = amdTctl.ReadTctlC();
+            Assert("AMD Tctl Read (SMN 0x00059800)", tctl.Valid, $"{tctl.TempC:F1}°C (raw=0x{tctl.Raw:X8})");
+        }
+
         // 3. FanCurveEngine math & strategy tests
         var cfg = new FanConfig
         {
