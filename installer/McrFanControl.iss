@@ -1,5 +1,5 @@
 #define MyAppName "MCR Fan Control"
-#define MyAppVersion "1.2.1"
+#define MyAppVersion "1.2.2"
 #define MyAppPublisher "MCR"
 #define MyAppExeName "McrFanControl.exe"
 

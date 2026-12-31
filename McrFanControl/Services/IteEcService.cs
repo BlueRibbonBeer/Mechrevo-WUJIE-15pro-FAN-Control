@@ -32,6 +32,8 @@ public class IteEcService : IDisposable
 
     private static class Native
     {
+        [DllImport("winmm.dll")] public static extern uint timeBeginPeriod(uint uPeriod);
+        [DllImport("winmm.dll")] public static extern uint timeEndPeriod(uint uPeriod);
         [DllImport(PawnIoLibPath, CallingConvention = CallingConvention.StdCall)]
         public static extern int pawnio_open(out IntPtr handle);
 
@@ -305,33 +307,7 @@ public class IteEcService : IDisposable
         }
     }
 
-    // --- EC takeover detection ---
-    private long _overrideStrikes;
-    /// <summary>True once the EC firmware has been caught overwriting our duty after the write.</summary>
-    public bool IsEcFighting => Volatile.Read(ref _overrideStrikes) >= 4;
-
-    public void ClearFightState() => Interlocked.Exchange(ref _overrideStrikes, 0);
-
-    private bool ReadBackMatchesHold()
-    {
-        int f1 = ApplyDutyFloor(_holdFan1);
-        int f2 = ApplyDutyFloor(_holdFan2);
-        byte exp1 = (byte)Math.Clamp((int)Math.Round(f1 * PwmMax / 100.0), 0, PwmMax);
-        byte exp2 = (byte)Math.Clamp((int)Math.Round(f2 * PwmMax / 100.0), 0, PwmMax);
-        lock (_lock)
-        {
-            if (!IsReady) return true;
-            return WithEcMutex(() =>
-            {
-                if (!ReadXramUnsafe(AddrFan1Dcr, out byte d1)) return true;
-                if (!ReadXramUnsafe(AddrFan2Dcr, out byte d2)) return true;
-                // Allow 1 LSB of tolerance; a real EC takeover writes a clearly different value.
-                return Math.Abs(d1 - exp1) <= 1 && Math.Abs(d2 - exp2) <= 1;
-            });
-        }
-    }
-
-    public void StartHold(int fan1Percent, int fan2Percent, int intervalMs = 30)
+    public void StartHold(int fan1Percent, int fan2Percent, int intervalMs = 10)
     {
         _holdFan1 = ApplyDutyFloor(fan1Percent);
         _holdFan2 = ApplyDutyFloor(fan2Percent);
@@ -339,35 +315,25 @@ public class IteEcService : IDisposable
         if (_holdActive && _holdThread is { IsAlive: true })
             return;
 
-        Interlocked.Exchange(ref _overrideStrikes, 0);
         _holdActive = true;
         _holdThread = new Thread(() =>
         {
-            int sleep = Math.Clamp(intervalMs, 20, 200);
-            int iter = 0;
-            while (_holdActive && !_disposed)
+            int sleep = Math.Clamp(intervalMs, 5, 200);
+            // Without 1ms timer resolution Thread.Sleep quantizes to the ~15.6ms system tick,
+            // which is too slow to reliably beat the EC's low-temperature zero-RPM DCR overwrite.
+            try { Native.timeBeginPeriod(1); } catch { }
+            try
             {
-                if (IsReady)
-                    SetFanDuty(_holdFan1, _holdFan2);
-
-                // Every ~120ms: write -> short settle -> read back. If the EC overwrote our duty
-                // in the meantime, count a strike; 4 in a row (~0.5s) means EC took over.
-                if (++iter % 4 == 0 && IsReady)
+                while (_holdActive && !_disposed)
                 {
-                    Thread.Sleep(sleep / 2);
-                    if (_holdActive && !_disposed)
-                    {
-                        if (ReadBackMatchesHold())
-                            Interlocked.Exchange(ref _overrideStrikes, 0);
-                        else
-                            Interlocked.Increment(ref _overrideStrikes);
-                    }
-                    Thread.Sleep(sleep - sleep / 2);
-                }
-                else
-                {
+                    if (IsReady)
+                        SetFanDuty(_holdFan1, _holdFan2);
                     Thread.Sleep(sleep);
                 }
+            }
+            finally
+            {
+                try { Native.timeEndPeriod(1); } catch { }
             }
         })
         {

@@ -28,8 +28,6 @@ public partial class MainWindow : Window
     private int _isPolling;
     private byte _lastAppliedPerfMode = 0xFF;
     private MoreWindow? _moreWindow;
-    private bool _recovering;
-    private DateTime _lastRecoveryUtc = DateTime.MinValue;
 
     public MainWindow()
     {
@@ -297,17 +295,12 @@ public partial class MainWindow : Window
 
             if (_iteEc.IsReady)
             {
-                TxtDecisionReason.Text = _recovering
-                    ? "EC 抢占恢复中，暂时交还 EC 自动温控..."
-                    : _config.SafeReadOnlyMode
-                        ? $"[模拟] IT5570 F1:{f1}% F2:{f2}%"
-                        : $"IT5570 直控 F1:{f1}% / F2:{f2}%";
+                TxtDecisionReason.Text = _config.SafeReadOnlyMode
+                    ? $"[模拟] IT5570 F1:{f1}% F2:{f2}%"
+                    : $"IT5570 直控 F1:{f1}% / F2:{f2}%";
 
                 if (!_config.SafeReadOnlyMode)
-                {
                     StartOrUpdatePwmHold(f1, f2);
-                    MaybeRecoverFromEcFighting();
-                }
                 else
                     StopPwmHold();
             }
@@ -345,19 +338,14 @@ public partial class MainWindow : Window
             {
                 TxtTargetDuty.Text = d1 == d2 ? $"{d1}" : $"{d1}/{d2}";
                 TxtTargetDutyUnit.Text = " %";
-                TxtDecisionReason.Text = _recovering
-                    ? "EC 抢占恢复中，暂时交还 EC 自动温控..."
-                    : _config.SafeReadOnlyMode
-                        ? $"[模拟] {decision.Reason}"
-                        : decision.Reason;
+                TxtDecisionReason.Text = _config.SafeReadOnlyMode
+                    ? $"[模拟] {decision.Reason}"
+                    : decision.Reason;
 
                 if (_config.SafeReadOnlyMode || (decision.SafetyOverrideActive && !_config.Strategy.SafetyForceMax))
                     StopPwmHold();
                 else
-                {
                     StartOrUpdatePwmHold(d1, d2);
-                    MaybeRecoverFromEcFighting();
-                }
             }
             else
             {
@@ -381,57 +369,15 @@ public partial class MainWindow : Window
 
     private void StartOrUpdatePwmHold(int fan1Percent, int fan2Percent)
     {
-        if (_recovering) return;
-        _iteEc.StartHold(fan1Percent, fan2Percent, intervalMs: 30);
+        // ~10ms cadence with 1ms timer resolution. At 30ms (or the ~15.6ms Sleep tick) the EC's
+        // low-temperature zero-RPM policy (writes DCR=0 about every 250ms) intermittently wins,
+        // making the fans drop out in short "spin-stop-spin" bursts when the CPU is cool.
+        _iteEc.StartHold(fan1Percent, fan2Percent, intervalMs: 10);
     }
 
     private void StopPwmHold()
     {
         _iteEc.StopHold();
-    }
-
-    /// <summary>
-    /// Detects the EC firmware continuously overwriting our PWM duty (fans audibly pulsing)
-    /// and resets the EC fan control state by releasing control and cycling the WMI fan mode.
-    /// </summary>
-    private async void MaybeRecoverFromEcFighting()
-    {
-        if (_recovering || !_iteEc.IsEcFighting) return;
-
-        _recovering = true;
-        bool repeated = (DateTime.UtcNow - _lastRecoveryUtc).TotalSeconds < 60;
-        _lastRecoveryUtc = DateTime.UtcNow;
-        // A quick retry first; if the takeover recurs right away, let the EC run on its own
-        // for a full minute before taking over again.
-        int waitMs = repeated ? 60_000 : 3_000;
-
-        try
-        {
-            AppendLog($"[{DateTime.Now:HH:mm:ss}] 检测到 EC 固件抢占 PWM（风扇一抽一抽），暂停手动保活并复位 EC 风扇模式...");
-            StopPwmHold();
-            _iteEc.ClearFightState();
-            _wmi.SetPerformanceMode(MifsWmiService.PerfModeBalanced);
-            _lastAppliedPerfMode = MifsWmiService.PerfModeBalanced;
-
-            int waited = 0;
-            while (waited < waitMs && !_forceExit)
-            {
-                await Task.Delay(500);
-                waited += 500;
-            }
-            if (!_forceExit)
-            {
-                _iteEc.ClearFightState();
-                AppendLog($"[{DateTime.Now:HH:mm:ss}] EC 抢占恢复完成（交还 EC 自动 {(waitMs / 1000)}s），重新应用当前模式");
-            }
-        }
-        finally
-        {
-            _recovering = false;
-        }
-
-        if (!_forceExit)
-            PollOnce();
     }
 
     private static (byte Mode, string Name) DutyToHardwareTier(int dutyPercent)
@@ -579,10 +525,7 @@ public partial class MainWindow : Window
                 ? $"[模拟] IT5570 F1:{f1}% F2:{f2}%"
                 : $"IT5570 直控 F1:{f1}% / F2:{f2}%";
             if (!_config.SafeReadOnlyMode)
-            {
                 StartOrUpdatePwmHold(f1, f2);
-                MaybeRecoverFromEcFighting();
-            }
         }
     }
 
