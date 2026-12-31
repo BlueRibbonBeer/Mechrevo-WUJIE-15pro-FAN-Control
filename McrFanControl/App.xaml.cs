@@ -80,6 +80,50 @@ public partial class App : Application
             return;
         }
 
+        if (e.Args.Any(a => a.Equals("--ec-hold-trace", StringComparison.OrdinalIgnoreCase) ||
+                            a.StartsWith("--ec-hold-trace=", StringComparison.OrdinalIgnoreCase)))
+        {
+            AttachConsole(AttachParentProcess);
+            int secs = 100, pct = 60;
+            var ha = e.Args.FirstOrDefault(a => a.StartsWith("--ec-hold-trace=", StringComparison.OrdinalIgnoreCase));
+            if (ha != null)
+            {
+                var parts = ha.Split('=')[1].Split(',');
+                if (parts.Length > 0 && int.TryParse(parts[0], out int v1) && v1 > 0) secs = v1;
+                if (parts.Length > 1 && int.TryParse(parts[1], out int v2) && v2 >= 0) pct = v2;
+            }
+            var lines = EcProbeService.RunHoldTrace(secs, pct);
+            var outPath = System.IO.Path.Combine(AppContext.BaseDirectory, "ec_hold_trace_report.txt");
+            System.IO.File.WriteAllLines(outPath, lines);
+            Shutdown(0);
+            return;
+        }
+
+        if (e.Args.Any(a => a.Equals("--ec-watch", StringComparison.OrdinalIgnoreCase)))
+        {
+            AttachConsole(AttachParentProcess);
+            var lines = EcProbeService.RunWatch();
+            var outPath = System.IO.Path.Combine(AppContext.BaseDirectory, "ec_watch_report.txt");
+            System.IO.File.WriteAllLines(outPath, lines);
+            Shutdown(0);
+            return;
+        }
+
+        if (e.Args.Any(a => a.Equals("--wmi-watch", StringComparison.OrdinalIgnoreCase) ||
+                            a.StartsWith("--wmi-watch=", StringComparison.OrdinalIgnoreCase)))
+        {
+            AttachConsole(AttachParentProcess);
+            int secs = 90;
+            var wa = e.Args.FirstOrDefault(a => a.StartsWith("--wmi-watch=", StringComparison.OrdinalIgnoreCase));
+            if (wa != null && int.TryParse(wa.Split('=')[1], out int parsed) && parsed > 0)
+                secs = parsed;
+            var lines = EcProbeService.RunWmiWatch(secs);
+            var outPath = System.IO.Path.Combine(AppContext.BaseDirectory, "wmi_watch_report.txt");
+            System.IO.File.WriteAllLines(outPath, lines);
+            Shutdown(0);
+            return;
+        }
+
         if (e.Args.Any(a => a.Equals("--ec-xram-scan", StringComparison.OrdinalIgnoreCase)))
         {
             AttachConsole(AttachParentProcess);

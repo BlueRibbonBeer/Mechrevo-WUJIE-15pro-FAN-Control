@@ -28,6 +28,8 @@ public partial class MainWindow : Window
     private int _isPolling;
     private byte _lastAppliedPerfMode = 0xFF;
     private MoreWindow? _moreWindow;
+    private bool _recovering;
+    private DateTime _lastRecoveryUtc = DateTime.MinValue;
 
     public MainWindow()
     {
@@ -287,20 +289,25 @@ public partial class MainWindow : Window
 
         if (_config.Mode == FanControlMode.ManualFixed)
         {
-            int f1 = _config.ManualFan1Percent;
-            int f2 = _config.ManualFan2Percent;
+            int f1 = IteEcService.ApplyDutyFloor(_config.ManualFan1Percent);
+            int f2 = IteEcService.ApplyDutyFloor(_config.ManualFan2Percent);
             TxtTargetDuty.Text = f1 == f2 ? $"{f1}" : $"{f1}/{f2}";
             TxtTargetDutyUnit.Text = " %";
             CurveEditor.CurrentDuty = RbEditFan2.IsChecked == true && !_config.LinkFans ? f2 : f1;
 
             if (_iteEc.IsReady)
             {
-                TxtDecisionReason.Text = _config.SafeReadOnlyMode
-                    ? $"[模拟] IT5570 F1:{f1}% F2:{f2}%"
-                    : $"IT5570 直控 F1:{f1}% / F2:{f2}%";
+                TxtDecisionReason.Text = _recovering
+                    ? "EC 抢占恢复中，暂时交还 EC 自动温控..."
+                    : _config.SafeReadOnlyMode
+                        ? $"[模拟] IT5570 F1:{f1}% F2:{f2}%"
+                        : $"IT5570 直控 F1:{f1}% / F2:{f2}%";
 
                 if (!_config.SafeReadOnlyMode)
+                {
                     StartOrUpdatePwmHold(f1, f2);
+                    MaybeRecoverFromEcFighting();
+                }
                 else
                     StopPwmHold();
             }
@@ -330,22 +337,27 @@ public partial class MainWindow : Window
             }
 
             var decision = _curveEngine.Evaluate(snap.CpuTempC, _config);
-            int d1 = decision.Fan1TargetPercent;
-            int d2 = decision.Fan2TargetPercent;
+            int d1 = IteEcService.ApplyDutyFloor(decision.Fan1TargetPercent);
+            int d2 = IteEcService.ApplyDutyFloor(decision.Fan2TargetPercent);
             CurveEditor.CurrentDuty = RbEditFan2.IsChecked == true && !_config.LinkFans ? d2 : d1;
 
             if (_iteEc.IsReady)
             {
                 TxtTargetDuty.Text = d1 == d2 ? $"{d1}" : $"{d1}/{d2}";
                 TxtTargetDutyUnit.Text = " %";
-                TxtDecisionReason.Text = _config.SafeReadOnlyMode
-                    ? $"[模拟] {decision.Reason}"
-                    : decision.Reason;
+                TxtDecisionReason.Text = _recovering
+                    ? "EC 抢占恢复中，暂时交还 EC 自动温控..."
+                    : _config.SafeReadOnlyMode
+                        ? $"[模拟] {decision.Reason}"
+                        : decision.Reason;
 
                 if (_config.SafeReadOnlyMode || (decision.SafetyOverrideActive && !_config.Strategy.SafetyForceMax))
                     StopPwmHold();
                 else
+                {
                     StartOrUpdatePwmHold(d1, d2);
+                    MaybeRecoverFromEcFighting();
+                }
             }
             else
             {
@@ -369,12 +381,57 @@ public partial class MainWindow : Window
 
     private void StartOrUpdatePwmHold(int fan1Percent, int fan2Percent)
     {
+        if (_recovering) return;
         _iteEc.StartHold(fan1Percent, fan2Percent, intervalMs: 30);
     }
 
     private void StopPwmHold()
     {
         _iteEc.StopHold();
+    }
+
+    /// <summary>
+    /// Detects the EC firmware continuously overwriting our PWM duty (fans audibly pulsing)
+    /// and resets the EC fan control state by releasing control and cycling the WMI fan mode.
+    /// </summary>
+    private async void MaybeRecoverFromEcFighting()
+    {
+        if (_recovering || !_iteEc.IsEcFighting) return;
+
+        _recovering = true;
+        bool repeated = (DateTime.UtcNow - _lastRecoveryUtc).TotalSeconds < 60;
+        _lastRecoveryUtc = DateTime.UtcNow;
+        // A quick retry first; if the takeover recurs right away, let the EC run on its own
+        // for a full minute before taking over again.
+        int waitMs = repeated ? 60_000 : 3_000;
+
+        try
+        {
+            AppendLog($"[{DateTime.Now:HH:mm:ss}] 检测到 EC 固件抢占 PWM（风扇一抽一抽），暂停手动保活并复位 EC 风扇模式...");
+            StopPwmHold();
+            _iteEc.ClearFightState();
+            _wmi.SetPerformanceMode(MifsWmiService.PerfModeBalanced);
+            _lastAppliedPerfMode = MifsWmiService.PerfModeBalanced;
+
+            int waited = 0;
+            while (waited < waitMs && !_forceExit)
+            {
+                await Task.Delay(500);
+                waited += 500;
+            }
+            if (!_forceExit)
+            {
+                _iteEc.ClearFightState();
+                AppendLog($"[{DateTime.Now:HH:mm:ss}] EC 抢占恢复完成（交还 EC 自动 {(waitMs / 1000)}s），重新应用当前模式");
+            }
+        }
+        finally
+        {
+            _recovering = false;
+        }
+
+        if (!_forceExit)
+            PollOnce();
     }
 
     private static (byte Mode, string Name) DutyToHardwareTier(int dutyPercent)
@@ -510,8 +567,8 @@ public partial class MainWindow : Window
     private void ApplyManualTargetInstant()
     {
         if (_config.Mode != FanControlMode.ManualFixed) return;
-        int f1 = _config.ManualFan1Percent;
-        int f2 = _config.ManualFan2Percent;
+        int f1 = IteEcService.ApplyDutyFloor(_config.ManualFan1Percent);
+        int f2 = IteEcService.ApplyDutyFloor(_config.ManualFan2Percent);
         TxtTargetDuty.Text = f1 == f2 ? $"{f1}" : $"{f1}/{f2}";
         TxtTargetDutyUnit.Text = " %";
         CurveEditor.CurrentDuty = RbEditFan2.IsChecked == true && !_config.LinkFans ? f2 : f1;
@@ -522,7 +579,10 @@ public partial class MainWindow : Window
                 ? $"[模拟] IT5570 F1:{f1}% F2:{f2}%"
                 : $"IT5570 直控 F1:{f1}% / F2:{f2}%";
             if (!_config.SafeReadOnlyMode)
+            {
                 StartOrUpdatePwmHold(f1, f2);
+                MaybeRecoverFromEcFighting();
+            }
         }
     }
 

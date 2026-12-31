@@ -325,6 +325,248 @@ public static class EcProbeService
         return lines;
     }
 
+    /// <summary>
+    /// Reproduces IteEcService's 30ms PWM hold loop for ~100s while sampling DCR readback, RPM,
+    /// write failures and Global\Access_EC mutex contention once per second.
+    /// Used to diagnose the "fans pulse after 30-60s in manual mode" issue.
+    /// </summary>
+    public static List<string> RunHoldTrace(int seconds = 100, int percent = 60)
+    {
+        var lines = new List<string>();
+        lines.Add($"=== IT5570 Hold Loop Trace ({DateTime.Now:yyyy-MM-dd HH:mm:ss}) ===");
+        string lpcPath = Path.Combine(AppContext.BaseDirectory, "Assets", "LpcIO.bin");
+        IntPtr h = IntPtr.Zero;
+        try
+        {
+            if (Native.pawnio_open(out h) < 0 || h == IntPtr.Zero) { lines.Add("[FAIL] open"); return lines; }
+            var blob = File.ReadAllBytes(lpcPath);
+            if (Native.pawnio_load(h, blob, (UIntPtr)blob.Length) < 0) { lines.Add("[FAIL] load"); return lines; }
+            Native.pawnio_execute(h, "ioctl_select_slot", [1], (UIntPtr)1, null, UIntPtr.Zero, out _);
+            Native.pawnio_execute(h, "ioctl_find_bars", [], UIntPtr.Zero, null, UIntPtr.Zero, out _);
+
+            IteReadXram(h, 0x1801, out byte ctr0);
+            IteReadXram(h, 0x1804, out byte orig2);
+            IteReadXram(h, 0x1805, out byte orig3);
+            byte target = (byte)Math.Clamp((int)Math.Round(ctr0 * percent / 100.0), 0, ctr0);
+            lines.Add($"CTR0={ctr0}, ORIG DCR2={orig2}, DCR3={orig3}, TARGET={target} ({percent}%)");
+
+            long mutexTimeouts = 0, mutexAbandoned = 0, writeFails = 0, readFails = 0;
+            int readMin = 255, readMax = 0, rpmMin = 99999, rpmMax = 0;
+            long writes = 0;
+            long firstTimeoutAt = -1, firstAbandonAt = -1;
+            object cntLock = new();
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+
+            bool MutexWithBug()
+            {
+                // Mirrors IteEcService.AcquireEcMutex + "using var mutex = ..." (acquire, dispose w/o ReleaseMutex)
+                try
+                {
+                    var m = new Mutex(false, @"Global\Access_EC");
+                    if (m.WaitOne(200)) { m.Dispose(); return true; }
+                    m.Dispose();
+                    lock (cntLock) { mutexTimeouts++; if (firstTimeoutAt < 0) firstTimeoutAt = (long)sw.Elapsed.TotalSeconds; }
+                }
+                catch (AbandonedMutexException)
+                {
+                    lock (cntLock) { mutexAbandoned++; if (firstAbandonAt < 0) firstAbandonAt = (long)sw.Elapsed.TotalSeconds; }
+                    return true;
+                }
+                catch { }
+                return false;
+            }
+
+            // Simulated poll thread (like MainWindow.PollOnce: every 1.5s reads RPM/temp with the same mutex pattern)
+            bool stopPoller = false;
+            var poller = new Thread(() =>
+            {
+                IntPtr h2 = IntPtr.Zero;
+                try
+                {
+                    if (Native.pawnio_open(out h2) < 0 || h2 == IntPtr.Zero) return;
+                    var b2 = File.ReadAllBytes(lpcPath);
+                    if (Native.pawnio_load(h2, b2, (UIntPtr)b2.Length) < 0) return;
+                    Native.pawnio_execute(h2, "ioctl_select_slot", [1], (UIntPtr)1, null, UIntPtr.Zero, out _);
+                    Native.pawnio_execute(h2, "ioctl_find_bars", [], UIntPtr.Zero, null, UIntPtr.Zero, out _);
+                    while (!Volatile.Read(ref stopPoller))
+                    {
+                        Thread.Sleep(1500);
+                        MutexWithBug();
+                        IteReadXram(h2, 0x049B, out byte a);
+                        IteReadXram(h2, 0x049C, out byte b);
+                        IteReadXram(h2, 0x049D, out byte c);
+                        IteReadXram(h2, 0x049E, out byte d);
+                        IteReadXram(h2, 0x041A, out byte t);
+                    }
+                }
+                catch { }
+                finally { if (h2 != IntPtr.Zero) Native.pawnio_close(h2); }
+            }) { IsBackground = true, Name = "PollerSim" };
+            poller.Start();
+
+            long lastSecond = -1;
+            while (sw.Elapsed.TotalSeconds < seconds)
+            {
+                // --- hold write (30ms cadence, same as IteEcService.StartHold) ---
+                MutexWithBug();
+                bool ok = IteWriteXram(h, 0x1804, target) && IteWriteXram(h, 0x1805, target);
+                writes++;
+                if (!ok) writeFails++;
+
+                // --- readback sample (every ~250ms) ---
+                if (writes % 8 == 0)
+                {
+                    MutexWithBug();
+                    if (IteReadXram(h, 0x1804, out byte d2) && IteReadXram(h, 0x1805, out byte d3))
+                    {
+                        int mn = Math.Min(d2, d3), mx = Math.Max(d2, d3);
+                        if (mn < readMin) readMin = mn;
+                        if (mx > readMax) readMax = mx;
+                    }
+                    else readFails++;
+
+                    if (IteReadXram(h, 0x049B, out byte f1h) && IteReadXram(h, 0x049C, out byte f1l) &&
+                        IteReadXram(h, 0x049D, out byte f2h) && IteReadXram(h, 0x049E, out byte f2l))
+                    {
+                        int f1 = (f1h << 8) | f1l, f2 = (f2h << 8) | f2l;
+                        int mn = Math.Min(f1, f2), mx = Math.Max(f1, f2);
+                        if (mn < rpmMin) rpmMin = mn;
+                        if (mx > rpmMax) rpmMax = mx;
+                    }
+                    else readFails++;
+                }
+
+                long sec = (long)sw.Elapsed.TotalSeconds;
+                if (sec != lastSecond)
+                {
+                    if (lastSecond >= 0 && sec > 0)
+                    {
+                        lines.Add($"+{lastSecond,3}s: DCR[{readMin,2}..{readMax,2}] RPM[{rpmMin,5}..{rpmMax,5}] writes={writes} wFail={writeFails} rFail={readFails} mTimeout={mutexTimeouts} mAbandon={mutexAbandoned}");
+                    }
+                    lastSecond = sec;
+                    readMin = 255; readMax = 0; rpmMin = 99999; rpmMax = 0;
+                }
+                Thread.Sleep(30);
+            }
+
+            stopPoller = true;
+            poller.Join(300);
+
+            IteWriteXram(h, 0x1804, orig2);
+            IteWriteXram(h, 0x1805, orig3);
+            lines.Add($"\nDONE writes={writes} wFail={writeFails} rFail={readFails} mTimeout={mutexTimeouts} mAbandon={mutexAbandoned}");
+            lines.Add($"First mutex timeout at +{firstTimeoutAt}s, first abandoned at +{firstAbandonAt}s");
+            lines.Add($"Restored ORIG DCR2={orig2}, DCR3={orig3}");
+        }
+        catch (Exception ex) { lines.Add($"[FAIL] {ex}"); }
+        finally { if (h != IntPtr.Zero) Native.pawnio_close(h); }
+        return lines;
+    }
+
+    /// <summary>
+    /// Read-only watcher: samples DCR2/DCR3 and fan RPM every 200ms and reports 1s ranges.
+    /// Used to observe the real app's manual hold behavior from outside.
+    /// </summary>
+    public static List<string> RunWatch(int seconds = 120)
+    {
+        var lines = new List<string>();
+        lines.Add($"=== IT5570 Read-Only Watch ({DateTime.Now:yyyy-MM-dd HH:mm:ss}) ===");
+        string lpcPath = Path.Combine(AppContext.BaseDirectory, "Assets", "LpcIO.bin");
+        IntPtr h = IntPtr.Zero;
+        try
+        {
+            if (Native.pawnio_open(out h) < 0 || h == IntPtr.Zero) { lines.Add("[FAIL] open"); return lines; }
+            var blob = File.ReadAllBytes(lpcPath);
+            if (Native.pawnio_load(h, blob, (UIntPtr)blob.Length) < 0) { lines.Add("[FAIL] load"); return lines; }
+            Native.pawnio_execute(h, "ioctl_select_slot", [1], (UIntPtr)1, null, UIntPtr.Zero, out _);
+            Native.pawnio_execute(h, "ioctl_find_bars", [], UIntPtr.Zero, null, UIntPtr.Zero, out _);
+
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            int d1min = 255, d1max = 0, d3min = 255, d3max = 0, rpm1min = 99999, rpm1max = 0, rpm2min = 99999, rpm2max = 0;
+            long lastSec = -1;
+            while (sw.Elapsed.TotalSeconds < seconds)
+            {
+                var m = new Mutex(false, @"Global\Access_EC");
+                try { m.WaitOne(200); } catch { }
+                IteReadXram(h, 0x1804, out byte d2);
+                IteReadXram(h, 0x1805, out byte d3);
+                IteReadXram(h, 0x049B, out byte f1h);
+                IteReadXram(h, 0x049C, out byte f1l);
+                IteReadXram(h, 0x049D, out byte f2h);
+                IteReadXram(h, 0x049E, out byte f2l);
+                try { m.ReleaseMutex(); } catch { }
+                m.Dispose();
+                int f1 = (f1h << 8) | f1l, f2 = (f2h << 8) | f2l;
+                if (f1 is > 0 and < 12000) { if (f1 < rpm1min) rpm1min = f1; if (f1 > rpm1max) rpm1max = f1; }
+                if (f2 is > 0 and < 12000) { if (f2 < rpm2min) rpm2min = f2; if (f2 > rpm2max) rpm2max = f2; }
+                if (d2 < d1min) d1min = d2; if (d2 > d1max) d1max = d2;
+                if (d3 < d3min) d3min = d3; if (d3 > d3max) d3max = d3;
+
+                long sec = (long)sw.Elapsed.TotalSeconds;
+                if (sec != lastSec)
+                {
+                    if (lastSec >= 0)
+                        lines.Add($"+{lastSec,3}s: DCR2[{d1min,2}..{d1max,2}] DCR3[{d3min,2}..{d3max,2}] F1[{rpm1min,5}..{rpm1max,5}] F2[{rpm2min,5}..{rpm2max,5}]");
+                    lastSec = sec;
+                    d1min = 255; d1max = 0; d3min = 255; d3max = 0;
+                    rpm1min = 99999; rpm1max = 0; rpm2min = 99999; rpm2max = 0;
+                }
+                Thread.Sleep(150);
+            }
+        }
+        catch (Exception ex) { lines.Add($"[FAIL] {ex}"); }
+        finally { if (h != IntPtr.Zero) Native.pawnio_close(h); }
+        return lines;
+    }
+
+    /// <summary>
+    /// Interference-free watcher: samples fan RPM ONLY via WMI 0x0D (ACPI EC path, no LpcIO/Super I/O access),
+    /// used to verify whether the real app's manual hold causes RPM dips on its own.
+    /// </summary>
+    public static List<string> RunWmiWatch(int seconds = 90)
+    {
+        var lines = new List<string>();
+        lines.Add($"=== WMI 0x0D Read-Only RPM Watch ({DateTime.Now:yyyy-MM-dd HH:mm:ss}) ===");
+        using var wmi = new MifsWmiService();
+        if (!wmi.Connect()) { lines.Add($"[FAIL] WMI connect: {wmi.LastError}"); return lines; }
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        long lastSec = -1;
+        int f1min = 99999, f1max = 0, f2min = 99999, f2max = 0, ok = 0, fail = 0;
+        double tmin = 999, tmax = 0;
+        using var tctl = new AmdTctlService();
+        if (tctl.IsReady || tctl.Open()) { }
+        while (sw.Elapsed.TotalSeconds < seconds)
+        {
+            var r = wmi.ReadFanRpm();
+            if (r.Valid)
+            {
+                ok++;
+                if (r.Fan1Rpm < f1min) f1min = r.Fan1Rpm;
+                if (r.Fan1Rpm > f1max) f1max = r.Fan1Rpm;
+                if (r.Fan2Rpm < f2min) f2min = r.Fan2Rpm;
+                if (r.Fan2Rpm > f2max) f2max = r.Fan2Rpm;
+            }
+            else fail++;
+            if (tctl.IsReady)
+            {
+                var t = tctl.ReadTctlC();
+                if (t.Valid) { if (t.TempC < tmin) tmin = t.TempC; if (t.TempC > tmax) tmax = t.TempC; }
+            }
+            long sec = (long)sw.Elapsed.TotalSeconds;
+            if (sec != lastSec)
+            {
+                if (lastSec >= 0)
+                    lines.Add($"+{lastSec,3}s: F1[{f1min,5}..{f1max,5}] F2[{f2min,5}..{f2max,5}] T[{tmin,5:F1}..{tmax,5:F1}] ok={ok} fail={fail}");
+                lastSec = sec;
+                f1min = 99999; f1max = 0; f2min = 99999; f2max = 0;
+                tmin = 999; tmax = 0;
+            }
+            Thread.Sleep(250);
+        }
+        lines.Add($"[DONE] ok={ok} fail={fail}");
+        return lines;
+    }
+
     public static List<string> RunXramReadOnlyScan()
     {
         var lines = new List<string>();
