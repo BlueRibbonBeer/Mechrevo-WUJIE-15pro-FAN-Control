@@ -324,4 +324,51 @@ public static class EcProbeService
         finally { if (h != IntPtr.Zero) Native.pawnio_close(h); }
         return lines;
     }
+
+    public static List<string> RunXramReadOnlyScan()
+    {
+        var lines = new List<string>();
+        lines.Add($"=== ITE IT5570 Read-Only XRAM Scan (0x0400..0x07FF, 0x1800..0x183F) ({DateTime.Now:HH:mm:ss}) ===");
+        string lpcPath = Path.Combine(AppContext.BaseDirectory, "Assets", "LpcIO.bin");
+        IntPtr h = IntPtr.Zero;
+        try
+        {
+            if (Native.pawnio_open(out h) < 0 || h == IntPtr.Zero) { lines.Add("[FAIL] open"); return lines; }
+            var blob = File.ReadAllBytes(lpcPath);
+            if (Native.pawnio_load(h, blob, (UIntPtr)blob.Length) < 0) { lines.Add("[FAIL] load"); return lines; }
+            Native.pawnio_execute(h, "ioctl_select_slot", [1], (UIntPtr)1, null, UIntPtr.Zero, out _);
+            Native.pawnio_execute(h, "ioctl_find_bars", [], UIntPtr.Zero, null, UIntPtr.Zero, out _);
+
+            using var mutex = new Mutex(false, @"Global\Access_EC");
+            bool gotMutex = mutex.WaitOne(500);
+            try
+            {
+                foreach (var (name, start, end) in new[]
+                {
+                    ("0x0500..0x05FF", (ushort)0x0500, (ushort)0x05FF),
+                    ("0x0600..0x06FF", (ushort)0x0600, (ushort)0x06FF),
+                    ("0x0700..0x07FF", (ushort)0x0700, (ushort)0x07FF),
+                    ("0x1800..0x183F", (ushort)0x1800, (ushort)0x183F)
+                })
+                {
+                    var nz = new List<string>();
+                    for (int addr = start; addr <= end; addr++)
+                    {
+                        if (IteReadXram(h, (ushort)addr, out byte b) && b != 0)
+                            nz.Add($"{addr:X4}={b:X2}");
+                    }
+                    lines.Add($"\n--- {name} ({nz.Count} non-zero) ---");
+                    for (int i = 0; i < nz.Count; i += 12)
+                        lines.Add("  " + string.Join(" ", nz.Skip(i).Take(12)));
+                }
+            }
+            finally
+            {
+                if (gotMutex) mutex.ReleaseMutex();
+            }
+        }
+        catch (Exception ex) { lines.Add($"[FAIL] {ex.Message}"); }
+        finally { if (h != IntPtr.Zero) Native.pawnio_close(h); }
+        return lines;
+    }
 }

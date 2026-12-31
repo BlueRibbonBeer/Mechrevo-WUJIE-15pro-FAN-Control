@@ -366,7 +366,7 @@ public partial class MainWindow : Window
 
     private void StartOrUpdatePwmHold(int fan1Percent, int fan2Percent)
     {
-        _iteEc.StartHold(fan1Percent, fan2Percent, intervalMs: 60);
+        _iteEc.StartHold(fan1Percent, fan2Percent, intervalMs: 30);
     }
 
     private void StopPwmHold()
