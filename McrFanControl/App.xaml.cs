@@ -84,15 +84,16 @@ public partial class App : Application
                             a.StartsWith("--ec-hold-trace=", StringComparison.OrdinalIgnoreCase)))
         {
             AttachConsole(AttachParentProcess);
-            int secs = 100, pct = 60;
+            int secs = 100, pct = 60, iv = 30;
             var ha = e.Args.FirstOrDefault(a => a.StartsWith("--ec-hold-trace=", StringComparison.OrdinalIgnoreCase));
             if (ha != null)
             {
                 var parts = ha.Split('=')[1].Split(',');
                 if (parts.Length > 0 && int.TryParse(parts[0], out int v1) && v1 > 0) secs = v1;
                 if (parts.Length > 1 && int.TryParse(parts[1], out int v2) && v2 >= 0) pct = v2;
+                if (parts.Length > 2 && int.TryParse(parts[2], out int v3) && v3 >= 1) iv = v3;
             }
-            var lines = EcProbeService.RunHoldTrace(secs, pct);
+            var lines = EcProbeService.RunHoldTrace(secs, pct, iv);
             var outPath = System.IO.Path.Combine(AppContext.BaseDirectory, "ec_hold_trace_report.txt");
             System.IO.File.WriteAllLines(outPath, lines);
             Shutdown(0);
@@ -119,6 +120,26 @@ public partial class App : Application
                 secs = parsed;
             var lines = EcProbeService.RunWmiWatch(secs);
             var outPath = System.IO.Path.Combine(AppContext.BaseDirectory, "wmi_watch_report.txt");
+            System.IO.File.WriteAllLines(outPath, lines);
+            Shutdown(0);
+            return;
+        }
+
+        if (e.Args.Any(a => a.Equals("--ec-rate", StringComparison.OrdinalIgnoreCase)))
+        {
+            AttachConsole(AttachParentProcess);
+            var lines = EcProbeService.RunDcrOverwriteRate();
+            var outPath = System.IO.Path.Combine(AppContext.BaseDirectory, "ec_rate_report.txt");
+            System.IO.File.WriteAllLines(outPath, lines);
+            Shutdown(0);
+            return;
+        }
+
+        if (e.Args.Any(a => a.Equals("--wmi-raw", StringComparison.OrdinalIgnoreCase)))
+        {
+            AttachConsole(AttachParentProcess);
+            var lines = EcProbeService.RunWmiRaw();
+            var outPath = System.IO.Path.Combine(AppContext.BaseDirectory, "wmi_raw_report.txt");
             System.IO.File.WriteAllLines(outPath, lines);
             Shutdown(0);
             return;

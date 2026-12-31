@@ -325,17 +325,21 @@ public static class EcProbeService
         return lines;
     }
 
+    [DllImport("winmm.dll")] private static extern uint timeBeginPeriod(uint uPeriod);
+    [DllImport("winmm.dll")] private static extern uint timeEndPeriod(uint uPeriod);
+
     /// <summary>
     /// Reproduces IteEcService's 30ms PWM hold loop for ~100s while sampling DCR readback, RPM,
     /// write failures and Global\Access_EC mutex contention once per second.
     /// Used to diagnose the "fans pulse after 30-60s in manual mode" issue.
     /// </summary>
-    public static List<string> RunHoldTrace(int seconds = 100, int percent = 60)
+    public static List<string> RunHoldTrace(int seconds = 100, int percent = 60, int intervalMs = 30)
     {
         var lines = new List<string>();
         lines.Add($"=== IT5570 Hold Loop Trace ({DateTime.Now:yyyy-MM-dd HH:mm:ss}) ===");
         string lpcPath = Path.Combine(AppContext.BaseDirectory, "Assets", "LpcIO.bin");
         IntPtr h = IntPtr.Zero;
+        timeBeginPeriod(1);
         try
         {
             if (Native.pawnio_open(out h) < 0 || h == IntPtr.Zero) { lines.Add("[FAIL] open"); return lines; }
@@ -402,19 +406,23 @@ public static class EcProbeService
                 catch { }
                 finally { if (h2 != IntPtr.Zero) Native.pawnio_close(h2); }
             }) { IsBackground = true, Name = "PollerSim" };
-            poller.Start();
+            // poller disabled: concurrent LpcIO access from the same tool interferes with the hold being measured
+            // poller.Start();
 
             long lastSecond = -1;
+            int iter = 0;
+            int sampleEvery = Math.Max(1, 250 / Math.Max(1, intervalMs));
             while (sw.Elapsed.TotalSeconds < seconds)
             {
-                // --- hold write (30ms cadence, same as IteEcService.StartHold) ---
+                // --- hold write (same cadence as IteEcService.StartHold) ---
                 MutexWithBug();
                 bool ok = IteWriteXram(h, 0x1804, target) && IteWriteXram(h, 0x1805, target);
                 writes++;
+                iter++;
                 if (!ok) writeFails++;
 
                 // --- readback sample (every ~250ms) ---
-                if (writes % 8 == 0)
+                if (iter % sampleEvery == 0)
                 {
                     MutexWithBug();
                     if (IteReadXram(h, 0x1804, out byte d2) && IteReadXram(h, 0x1805, out byte d3))
@@ -446,7 +454,7 @@ public static class EcProbeService
                     lastSecond = sec;
                     readMin = 255; readMax = 0; rpmMin = 99999; rpmMax = 0;
                 }
-                Thread.Sleep(30);
+                Thread.Sleep(intervalMs);
             }
 
             stopPoller = true;
@@ -459,7 +467,7 @@ public static class EcProbeService
             lines.Add($"Restored ORIG DCR2={orig2}, DCR3={orig3}");
         }
         catch (Exception ex) { lines.Add($"[FAIL] {ex}"); }
-        finally { if (h != IntPtr.Zero) Native.pawnio_close(h); }
+        finally { if (h != IntPtr.Zero) Native.pawnio_close(h); timeEndPeriod(1); }
         return lines;
     }
 
@@ -564,6 +572,63 @@ public static class EcProbeService
             Thread.Sleep(250);
         }
         lines.Add($"[DONE] ok={ok} fail={fail}");
+        return lines;
+    }
+
+    /// <summary>Measures how fast the EC firmware overwrites DCR after we write 63 (read-only polling, no hold).</summary>
+    public static List<string> RunDcrOverwriteRate(int trials = 10)
+    {
+        var lines = new List<string>();
+        lines.Add($"=== DCR2/3 EC Overwrite Latency ({DateTime.Now:yyyy-MM-dd HH:mm:ss}) ===");
+        string lpcPath = Path.Combine(AppContext.BaseDirectory, "Assets", "LpcIO.bin");
+        IntPtr h = IntPtr.Zero;
+        try
+        {
+            if (Native.pawnio_open(out h) < 0 || h == IntPtr.Zero) { lines.Add("[FAIL] open"); return lines; }
+            var blob = File.ReadAllBytes(lpcPath);
+            if (Native.pawnio_load(h, blob, (UIntPtr)blob.Length) < 0) { lines.Add("[FAIL] load"); return lines; }
+            Native.pawnio_execute(h, "ioctl_select_slot", [1], (UIntPtr)1, null, UIntPtr.Zero, out _);
+            Native.pawnio_execute(h, "ioctl_find_bars", [], UIntPtr.Zero, null, UIntPtr.Zero, out _);
+            IteReadXram(h, 0x1801, out byte ctr0);
+            IteReadXram(h, 0x1804, out byte orig2);
+            IteReadXram(h, 0x1805, out byte orig3);
+            lines.Add($"CTR0={ctr0}, ORIG DCR2={orig2}, DCR3={orig3}");
+            for (int i = 0; i < trials; i++)
+            {
+                IteWriteXram(h, 0x1804, ctr0);
+                IteWriteXram(h, 0x1805, ctr0);
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                long changedAt = -1;
+                byte v2 = ctr0;
+                while (sw.ElapsedMilliseconds < 300)
+                {
+                    IteReadXram(h, 0x1804, out v2);
+                    if (v2 != ctr0) { changedAt = sw.ElapsedMilliseconds; break; }
+                }
+                lines.Add($"trial {i + 1}: overwritten after {(changedAt < 0 ? ">300" : changedAt.ToString())}ms -> DCR2={v2}");
+                Thread.Sleep(250);
+            }
+            IteWriteXram(h, 0x1804, orig2);
+            IteWriteXram(h, 0x1805, orig3);
+        }
+        catch (Exception ex) { lines.Add($"[FAIL] {ex}"); }
+        finally { if (h != IntPtr.Zero) Native.pawnio_close(h); }
+        return lines;
+    }
+
+    /// <summary>High-rate raw RPM sampler (WMI 0x0D), prints every sample for waveform analysis.</summary>
+    public static List<string> RunWmiRaw(int seconds = 10)
+    {
+        var lines = new List<string>();
+        using var wmi = new MifsWmiService();
+        if (!wmi.Connect()) { lines.Add($"[FAIL] {wmi.LastError}"); return lines; }
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        while (sw.Elapsed.TotalSeconds < seconds)
+        {
+            var r = wmi.ReadFanRpm();
+            lines.Add($"{sw.Elapsed.TotalMilliseconds,7:F0}ms valid={r.Valid} F1={r.Fan1Rpm,5} F2={r.Fan2Rpm,5} raw={r.RawHex}");
+            Thread.Sleep(20);
+        }
         return lines;
     }
 
