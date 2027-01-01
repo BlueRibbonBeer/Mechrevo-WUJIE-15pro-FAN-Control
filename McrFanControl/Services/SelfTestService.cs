@@ -78,7 +78,7 @@ public static class SelfTestService
         // 2b. PawnIO ITE IT5570 direct PWM backend check
         using var iteEc = new IteEcService();
         bool ecOk = iteEc.Open();
-        Assert("PawnIO ITE IT5570 Connect", ecOk, ecOk ? $"ChipID=0x{iteEc.ChipId:X4}, CTR0={iteEc.PwmMax}" : iteEc.LastError);
+        Assert("PawnIO ITE IT5570 Connect", ecOk, ecOk ? $"ChipID=0x{iteEc.ChipId:X4}, DCR满量程={iteEc.PwmMax}, CTR0={iteEc.Ctr0}" : iteEc.LastError);
         if (ecOk)
         {
             var ecRpm = iteEc.ReadFanRpm();

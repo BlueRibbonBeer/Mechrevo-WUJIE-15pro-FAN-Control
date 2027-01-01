@@ -58,7 +58,7 @@ public partial class MainWindow : Window
         if (ecConnected)
         {
             TxtWmiBadge.Text = $"IT5570 PWM 直控 (0..{_iteEc.PwmMax})";
-            AppendLog($"[{DateTime.Now:HH:mm:ss}] 已启用 PawnIO ITE IT{_iteEc.ChipId:X4} 直控: DCR2(0x1804)=风扇1, DCR3(0x1805)=风扇2, CTR0={_iteEc.PwmMax}");
+            AppendLog($"[{DateTime.Now:HH:mm:ss}] 已启用 PawnIO ITE IT{_iteEc.ChipId:X4} 直控: DCR2(0x1804)=风扇1, DCR3(0x1805)=风扇2, DCR 满量程={_iteEc.PwmMax} (CTR0={_iteEc.Ctr0}, 100%=最高转速)");
         }
         else if (wmiConnected)
         {
@@ -106,13 +106,8 @@ public partial class MainWindow : Window
         RbEditFan2.IsEnabled = !_config.LinkFans;
         if (_config.LinkFans) RbEditFan1.IsChecked = true;
 
-        bool overdrive = _config.EnableOverdrive;
-        ChkManualOverdrive.IsChecked = overdrive;
-        double sliderMax = overdrive ? IteEcService.OverdriveMaxPercent : 100;
-        SliderManualFan1.Maximum = sliderMax;
-        SliderManualFan2.Maximum = sliderMax;
-        _config.ManualFan1Percent = Math.Clamp(_config.ManualFan1Percent, 0, (int)sliderMax);
-        _config.ManualFan2Percent = Math.Clamp(_config.ManualFan2Percent, 0, (int)sliderMax);
+        _config.ManualFan1Percent = Math.Clamp(_config.ManualFan1Percent, 0, IteEcService.MaxPercent);
+        _config.ManualFan2Percent = Math.Clamp(_config.ManualFan2Percent, 0, IteEcService.MaxPercent);
 
         _syncingSliders = true;
         SliderManualFan1.Value = _config.ManualFan1Percent;
@@ -274,14 +269,12 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (_config.Mode is FanControlMode.Quiet or FanControlMode.Balanced or FanControlMode.Performance)
+        if (_config.Mode is FanControlMode.Quiet or FanControlMode.Balanced)
         {
             StopPwmHold();
             var (label, hwMode) = _config.Mode switch
             {
                 FanControlMode.Quiet => ("静音", MifsWmiService.PerfModeQuiet),
-                FanControlMode.Balanced => ("均衡", MifsWmiService.PerfModeBalanced),
-                FanControlMode.Performance => ("狂暴", MifsWmiService.PerfModePerformance),
                 _ => ("均衡", MifsWmiService.PerfModeBalanced)
             };
             TxtTargetDuty.Text = label;
@@ -290,6 +283,40 @@ public partial class MainWindow : Window
                 ? "仅监控模式(未下发)"
                 : $"WMI 0x08 = {hwMode}";
             CurveEditor.CurrentDuty = snap.TempValid ? FanCurveEngine.EvaluateCurve(_config.Fan1Curve, snap.CpuTempC) : 0;
+            return;
+        }
+
+        if (_config.Mode == FanControlMode.Performance)
+        {
+            // 狂暴模式: drive both fans to true hardware maximum (100% -> DCR 127) when direct
+            // PWM is available; fall back to the WMI performance tier otherwise.
+            CurveEditor.CurrentDuty = 100;
+            if (_iteEc.IsReady)
+            {
+                TxtTargetDuty.Text = "100";
+                TxtTargetDutyUnit.Text = " %";
+                if (_config.SafeReadOnlyMode)
+                {
+                    TxtDecisionReason.Text = "[模拟] 狂暴: IT5570 满速 (100% / DCR 127)";
+                    StopPwmHold();
+                }
+                else
+                {
+                    TxtDecisionReason.Text = "狂暴: IT5570 直控满速 F1:100% / F2:100%";
+                    StartOrUpdatePwmHold(100, 100);
+                }
+            }
+            else
+            {
+                StopPwmHold();
+                TxtTargetDuty.Text = "狂暴";
+                TxtTargetDutyUnit.Text = "";
+                TxtDecisionReason.Text = _config.SafeReadOnlyMode
+                    ? "仅监控模式(未下发)"
+                    : $"WMI 0x08 = {MifsWmiService.PerfModePerformance}";
+                if (!_config.SafeReadOnlyMode)
+                    ApplyHardwareTier(MifsWmiService.PerfModePerformance, "狂暴模式(WMI 回退)");
+            }
             return;
         }
 
@@ -305,7 +332,7 @@ public partial class MainWindow : Window
             {
                 TxtDecisionReason.Text = _config.SafeReadOnlyMode
                     ? $"[模拟] IT5570 F1:{f1}% F2:{f2}%"
-                    : $"IT5570 直控 F1:{f1}% / F2:{f2}%{OverdriveTag(f1, f2)}";
+                    : $"IT5570 直控 F1:{f1}% / F2:{f2}%";
 
                 if (!_config.SafeReadOnlyMode)
                     StartOrUpdatePwmHold(f1, f2);
@@ -456,19 +483,22 @@ public partial class MainWindow : Window
                     _lastAppliedPerfMode = MifsWmiService.PerfModeBalanced;
                     break;
                 case FanControlMode.Performance:
-                    StopPwmHold();
+                    if (_iteEc.IsReady)
+                        AppendLog($"[{DateTime.Now:HH:mm:ss}] 已进入狂暴模式: IT5570 双风扇满速直控 (100% = DCR 127)");
+                    else
+                        AppendLog($"[{DateTime.Now:HH:mm:ss}] 已进入狂暴模式: WMI 0x08=1 (无 IT5570 直控)");
                     _wmi.SetPerformanceMode(MifsWmiService.PerfModePerformance);
                     _lastAppliedPerfMode = MifsWmiService.PerfModePerformance;
                     break;
                 case FanControlMode.ManualFixed:
                     if (_iteEc.IsReady)
-                        AppendLog($"[{DateTime.Now:HH:mm:ss}] 已进入 ITE IT5570 双风扇独立 1% PWM 直控模式 (15ms 后台保活)");
+                        AppendLog($"[{DateTime.Now:HH:mm:ss}] 已进入 ITE IT5570 双风扇独立 1% PWM 直控模式 (10ms 后台保活, 100%=最高转速)");
                     else
                         AppendLog($"[{DateTime.Now:HH:mm:ss}] 提示: IT5570 直控未启用，当前回退至 0x08 三档映射");
                     break;
                 case FanControlMode.CustomCurve:
                     if (_iteEc.IsReady)
-                        AppendLog($"[{DateTime.Now:HH:mm:ss}] 已进入 ITE IT5570 自定义边界曲线模式 (15ms 后台保活)");
+                        AppendLog($"[{DateTime.Now:HH:mm:ss}] 已进入 ITE IT5570 自定义边界曲线模式 (10ms 后台保活, 100%=最高转速)");
                     break;
             }
         }
@@ -531,14 +561,11 @@ public partial class MainWindow : Window
         {
             TxtDecisionReason.Text = _config.SafeReadOnlyMode
                 ? $"[模拟] IT5570 F1:{f1}% F2:{f2}%"
-                : $"IT5570 直控 F1:{f1}% / F2:{f2}%{OverdriveTag(f1, f2)}";
+                : $"IT5570 直控 F1:{f1}% / F2:{f2}%";
             if (!_config.SafeReadOnlyMode)
                 StartOrUpdatePwmHold(f1, f2);
         }
     }
-
-    private static string OverdriveTag(int f1, int f2) =>
-        Math.Max(f1, f2) > 100 ? " (极速)" : string.Empty;
 
     private void OnCurveChanged()
     {
@@ -581,31 +608,6 @@ public partial class MainWindow : Window
     {
         if (!_uiReady) return;
         RefreshCurveEditorBinding();
-    }
-
-    private void ChkOverdrive_Changed(object sender, RoutedEventArgs e)
-    {
-        if (!_uiReady) return;
-        bool on = ChkManualOverdrive.IsChecked == true;
-        _config.EnableOverdrive = on;
-
-        double max = on ? IteEcService.OverdriveMaxPercent : 100;
-        _syncingSliders = true;
-        SliderManualFan1.Maximum = max;
-        SliderManualFan2.Maximum = max;
-        int p1 = Math.Min(_config.ManualFan1Percent, (int)max);
-        int p2 = Math.Min(_config.ManualFan2Percent, (int)max);
-        _config.ManualFan1Percent = p1;
-        _config.ManualFan2Percent = p2;
-        SliderManualFan1.Value = p1;
-        SliderManualFan2.Value = p2;
-        TxtManualFan1Val.Text = $"{p1}%";
-        TxtManualFan2Val.Text = $"{p2}%";
-        _syncingSliders = false;
-
-        ApplyManualTargetInstant();
-        ScheduleSave();
-        AppendLog($"[{DateTime.Now:HH:mm:ss}] 解锁 100% 以上: {(on ? "开启 (滑块上限 200%)" : "关闭 (滑块上限 100%)")}");
     }
 
     private void BtnPresetQuiet_Click(object sender, RoutedEventArgs e) => ApplyCurvePreset(FanConfig.CreateDefaultQuietCurve(), "静音预设");

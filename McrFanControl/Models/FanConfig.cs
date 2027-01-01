@@ -69,8 +69,6 @@ public class FanConfig
     public FanControlMode Mode { get; set; } = FanControlMode.AutoEc;
     public int ManualFan1Percent { get; set; } = 50;
     public int ManualFan2Percent { get; set; } = 50;
-    /// <summary>When true the manual sliders extend to 200% (DCR 64..127 overdrive).</summary>
-    public bool EnableOverdrive { get; set; } = false;
     public int PollIntervalMs { get; set; } = 1500;
     public bool LinkFans { get; set; } = true;
     public bool RestoreAutoOnExit { get; set; } = true;
@@ -83,34 +81,36 @@ public class FanConfig
     public List<CurvePoint> Fan1Curve { get; set; } = CreateDefaultBalancedCurve();
     public List<CurvePoint> Fan2Curve { get; set; } = CreateDefaultBalancedCurve();
 
+    // Presets are calibrated for the current 0..100% -> DCR 0..127 full range:
+    // 50% = old 100% (DCR ~63), 100% = true hardware maximum (DCR 127).
     public static List<CurvePoint> CreateDefaultQuietCurve() =>
     [
         new(35, 0),
         new(50, 0),
-        new(60, 28),
-        new(72, 48),
-        new(82, 72),
-        new(92, 100)
+        new(60, 14),
+        new(72, 24),
+        new(82, 36),
+        new(92, 50)
     ];
 
     public static List<CurvePoint> CreateDefaultBalancedCurve() =>
     [
         new(35, 0),
-        new(45, 22),
-        new(55, 35),
-        new(65, 52),
-        new(75, 72),
-        new(85, 92),
-        new(92, 100)
+        new(45, 12),
+        new(55, 20),
+        new(65, 32),
+        new(75, 48),
+        new(85, 68),
+        new(92, 85)
     ];
 
     public static List<CurvePoint> CreateDefaultAggressiveCurve() =>
     [
-        new(35, 25),
-        new(45, 38),
-        new(55, 55),
-        new(65, 75),
-        new(75, 90),
+        new(35, 15),
+        new(45, 22),
+        new(55, 32),
+        new(65, 48),
+        new(75, 72),
         new(82, 100)
     ];
 }

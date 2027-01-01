@@ -254,9 +254,6 @@
                             <StackPanel Grid.Column="6" Orientation="Horizontal" VerticalAlignment="Center">
                                 <CheckBox x:Name="ChkManualLinkFans" Content="同步双风扇"
                                           VerticalAlignment="Center" Checked="ChkLinkFans_Changed" Unchecked="ChkLinkFans_Changed"/>
-                                <CheckBox x:Name="ChkManualOverdrive" Content="解锁 100% 以上 (最高 200%)" Margin="10,0,0,0"
-                                          ToolTip="将滑块上限扩展到 200%：100% 以上映射到 IT5570 DCR 64..127（约 6500 RPM 极速），100% 及以下行为不变"
-                                          VerticalAlignment="Center" Checked="ChkOverdrive_Changed" Unchecked="ChkOverdrive_Changed"/>
                             </StackPanel>
                         </Grid>
                     </StackPanel>
