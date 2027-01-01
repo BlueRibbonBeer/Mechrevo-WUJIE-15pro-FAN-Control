@@ -57,6 +57,36 @@ public class FanCurveEditor : FrameworkElement
         DependencyProperty.Register(nameof(AccentColor), typeof(Color), typeof(FanCurveEditor),
             new FrameworkPropertyMetadata(Color.FromRgb(20, 184, 166), FrameworkPropertyMetadataOptions.AffectsRender));
 
+    public static readonly DependencyProperty PreviewPointsProperty =
+        DependencyProperty.Register(nameof(PreviewPoints), typeof(List<CurvePoint>), typeof(FanCurveEditor),
+            new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender));
+
+    public static readonly DependencyProperty PreviewColorProperty =
+        DependencyProperty.Register(nameof(PreviewColor), typeof(Color), typeof(FanCurveEditor),
+            new FrameworkPropertyMetadata(Color.FromRgb(168, 85, 247), FrameworkPropertyMetadataOptions.AffectsRender));
+
+    public static readonly DependencyProperty IsReadOnlyProperty =
+        DependencyProperty.Register(nameof(IsReadOnly), typeof(bool), typeof(FanCurveEditor),
+            new FrameworkPropertyMetadata(false, FrameworkPropertyMetadataOptions.AffectsRender));
+
+    public List<CurvePoint>? PreviewPoints
+    {
+        get => (List<CurvePoint>?)GetValue(PreviewPointsProperty);
+        set => SetValue(PreviewPointsProperty, value);
+    }
+
+    public Color PreviewColor
+    {
+        get => (Color)GetValue(PreviewColorProperty);
+        set => SetValue(PreviewColorProperty, value);
+    }
+
+    public bool IsReadOnly
+    {
+        get => (bool)GetValue(IsReadOnlyProperty);
+        set => SetValue(IsReadOnlyProperty, value);
+    }
+
     public List<CurvePoint>? CurvePoints
     {
         get => (List<CurvePoint>?)GetValue(CurvePointsProperty);
@@ -154,7 +184,7 @@ public class FanCurveEditor : FrameworkElement
     protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
     {
         base.OnMouseLeftButtonDown(e);
-        if (CurvePoints == null) return;
+        if (IsReadOnly || CurvePoints == null) return;
 
         var pos = e.GetPosition(this);
         var idx = FindPointIndex(pos);
@@ -185,6 +215,23 @@ public class FanCurveEditor : FrameworkElement
     {
         base.OnMouseMove(e);
         var pos = e.GetPosition(this);
+
+        if (IsReadOnly)
+        {
+            if (_dragIndex >= 0)
+            {
+                _dragIndex = -1;
+                ReleaseMouseCapture();
+                InvalidateVisual();
+            }
+            if (_hoverIndex != -1)
+            {
+                _hoverIndex = -1;
+                InvalidateVisual();
+            }
+            if (Cursor != Cursors.Arrow) Cursor = Cursors.Arrow;
+            return;
+        }
 
         if (_dragIndex >= 0 && CurvePoints != null && _dragIndex < CurvePoints.Count)
         {
@@ -224,7 +271,7 @@ public class FanCurveEditor : FrameworkElement
     protected override void OnMouseRightButtonDown(MouseButtonEventArgs e)
     {
         base.OnMouseRightButtonDown(e);
-        if (CurvePoints == null || CurvePoints.Count <= 2) return;
+        if (IsReadOnly || CurvePoints == null || CurvePoints.Count <= 2) return;
 
         var pos = e.GetPosition(this);
         var idx = FindPointIndex(pos);
@@ -316,6 +363,41 @@ public class FanCurveEditor : FrameworkElement
         }
 
         if (CurvePoints == null || CurvePoints.Count == 0) return;
+
+        // Preview (ghost) curve drawn underneath the active curve as a dashed translucent line
+        if (PreviewPoints is { Count: > 0 } preview)
+        {
+            var preSorted = PreviewPoints.OrderBy(p => p.Temperature).ToList();
+            var prePts = new List<Point> { ToCanvas(MinTemp, preSorted[0].SpeedPercent) };
+            foreach (var p in preSorted)
+                prePts.Add(ToCanvas(p.Temperature, p.SpeedPercent));
+            prePts.Add(ToCanvas(MaxTemp, preSorted[^1].SpeedPercent));
+
+            var preGeo = new StreamGeometry();
+            using (var ctx = preGeo.Open())
+            {
+                ctx.BeginFigure(prePts[0], false, false);
+                for (int i = 1; i < prePts.Count; i++)
+                    ctx.LineTo(prePts[i], true, false);
+            }
+            var prePen = new Pen(new SolidColorBrush(Color.FromArgb(210, PreviewColor.R, PreviewColor.G, PreviewColor.B)), 2)
+            {
+                DashStyle = new DashStyle([5.0, 3.0], 0)
+            };
+            dc.DrawGeometry(null, prePen, preGeo);
+
+            var preBrush = new SolidColorBrush(PreviewColor);
+            foreach (var p in preSorted)
+            {
+                var cp = ToCanvas(p.Temperature, p.SpeedPercent);
+                dc.DrawEllipse(new SolidColorBrush(Color.FromArgb(230, bgColor.R, bgColor.G, bgColor.B)),
+                    new Pen(preBrush, 1.8), cp, 4.2, 4.2);
+            }
+
+            var preText = new FormattedText("预览曲线", CultureInfo.CurrentCulture,
+                FlowDirection.LeftToRight, typeface, 10.5, preBrush, dpi);
+            dc.DrawText(preText, new Point(r.Right - preText.Width - 6, r.Top + 2));
+        }
 
         var sorted = CurvePoints.OrderBy(p => p.Temperature).ToList();
         var pts = new List<Point> { ToCanvas(MinTemp, sorted[0].SpeedPercent) };

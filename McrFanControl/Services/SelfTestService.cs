@@ -155,6 +155,42 @@ public static class SelfTestService
             try { if (File.Exists(tmpConfig)) File.Delete(tmpConfig); } catch { }
         }
 
+        // 4b. Curve file save/load round-trip (with strategy + validation)
+        string tmpCurve = Path.Combine(Path.GetTempPath(), $"mcr_curve_{Guid.NewGuid():N}.json");
+        try
+        {
+            var curveCfg = new FanConfig
+            {
+                LinkFans = true,
+                Fan1Curve = FanConfig.CreateDefaultAggressiveCurve(),
+                Fan2Curve = FanConfig.CreateDefaultAggressiveCurve()
+            };
+            curveCfg.Strategy.StartTempC = 52;
+            curveCfg.Strategy.HysteresisC = 4;
+            curveCfg.Strategy.SafetyTempC = 88;
+            var (savedOk, savedMsg) = CurveFileService.Save(tmpCurve, curveCfg, "selftest");
+            bool loadOk = CurveFileService.TryLoad(tmpCurve, out var curveData, out string curveErr) && curveData != null;
+            Assert("Curve File Save/Load Round-Trip",
+                savedOk && loadOk &&
+                curveData!.Name == "selftest" &&
+                curveData.Fan1.Count == curveCfg.Fan1Curve.Count &&
+                Math.Abs(curveData.Strategy!.StartTempC - 52) < 0.01 &&
+                Math.Abs(curveData.Strategy.SafetyTempC - 88) < 0.01 &&
+                Math.Abs(curveData.Strategy.HysteresisC - 4) < 0.01,
+                savedOk && loadOk ? $"points={curveData!.Fan1.Count}, strategy Start={curveData.Strategy!.StartTempC}, Safety={curveData.Strategy.SafetyTempC}" : $"{savedMsg} / {curveErr}");
+
+            // Invalid file must be rejected
+            string badFile = Path.Combine(Path.GetTempPath(), $"mcr_bad_{Guid.NewGuid():N}.json");
+            File.WriteAllText(badFile, "{ \"format\": \"mcr-curve\", \"fan1\": [ {\"temperature\": 40, \"speed\": 50} ] }");
+            bool badRejected = !CurveFileService.TryLoad(badFile, out _, out string badErr);
+            try { File.Delete(badFile); } catch { }
+            Assert("Curve File Rejects Invalid (<2 points)", badRejected, badErr);
+        }
+        finally
+        {
+            try { if (File.Exists(tmpCurve)) File.Delete(tmpCurve); } catch { }
+        }
+
         // 5. App icon resource check
         var exeIconPath = Path.Combine(AppContext.BaseDirectory, "McrFanControl.exe");
         bool hasExe = File.Exists(exeIconPath);
