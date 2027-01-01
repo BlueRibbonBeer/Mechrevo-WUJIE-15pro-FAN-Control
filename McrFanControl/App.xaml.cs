@@ -32,6 +32,21 @@ public partial class App : Application
             return;
         }
 
+        if (e.Args.Any(a => a.StartsWith("--wmi-perf=", StringComparison.OrdinalIgnoreCase)))
+        {
+            AttachConsole(AttachParentProcess);
+            var wa = e.Args.First(a => a.StartsWith("--wmi-perf=", StringComparison.OrdinalIgnoreCase));
+            int mode = 0;
+            int.TryParse(wa.Split('=')[1], out mode);
+            using var wmi = new MifsWmiService();
+            bool ok = wmi.Connect();
+            var res = ok ? wmi.SetPerformanceMode((byte)mode) : null;
+            var outPath = System.IO.Path.Combine(AppContext.BaseDirectory, "wmi_perf_report.txt");
+            System.IO.File.WriteAllLines(outPath, new[] { $"connect={ok} set 0x08={mode} result={res?.Message ?? "n/a"} [{res?.OutHex}]" });
+            Shutdown(ok ? 0 : 1);
+            return;
+        }
+
         if (e.Args.Any(a => a.Equals("--ec-dump", StringComparison.OrdinalIgnoreCase)))
         {
             AttachConsole(AttachParentProcess);
@@ -100,10 +115,14 @@ public partial class App : Application
             return;
         }
 
-        if (e.Args.Any(a => a.Equals("--ec-watch", StringComparison.OrdinalIgnoreCase)))
+        if (e.Args.Any(a => a.Equals("--ec-watch", StringComparison.OrdinalIgnoreCase) ||
+                            a.StartsWith("--ec-watch=", StringComparison.OrdinalIgnoreCase)))
         {
             AttachConsole(AttachParentProcess);
-            var lines = EcProbeService.RunWatch();
+            int secs = 120;
+            var wa = e.Args.FirstOrDefault(a => a.StartsWith("--ec-watch=", StringComparison.OrdinalIgnoreCase));
+            if (wa != null && int.TryParse(wa.Split('=')[1], out int sv) && sv > 0) secs = sv;
+            var lines = EcProbeService.RunWatch(secs);
             var outPath = System.IO.Path.Combine(AppContext.BaseDirectory, "ec_watch_report.txt");
             System.IO.File.WriteAllLines(outPath, lines);
             Shutdown(0);
@@ -140,6 +159,16 @@ public partial class App : Application
             AttachConsole(AttachParentProcess);
             var lines = EcProbeService.RunWmiRaw();
             var outPath = System.IO.Path.Combine(AppContext.BaseDirectory, "wmi_raw_report.txt");
+            System.IO.File.WriteAllLines(outPath, lines);
+            Shutdown(0);
+            return;
+        }
+
+        if (e.Args.Any(a => a.Equals("--ec-dcr-sweep", StringComparison.OrdinalIgnoreCase)))
+        {
+            AttachConsole(AttachParentProcess);
+            var lines = EcProbeService.RunDcrSweep();
+            var outPath = System.IO.Path.Combine(AppContext.BaseDirectory, "ec_dcr_sweep_report.txt");
             System.IO.File.WriteAllLines(outPath, lines);
             Shutdown(0);
             return;

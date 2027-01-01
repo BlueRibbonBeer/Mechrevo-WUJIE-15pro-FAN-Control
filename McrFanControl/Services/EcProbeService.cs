@@ -632,6 +632,101 @@ public static class EcProbeService
         return lines;
     }
 
+    /// <summary>
+    /// Experiments with PWM duty values above CTR0 (63..255) and with a raised CTR0 (0xFF) to see
+    /// whether the IT5570 can produce fan speeds beyond the current 100% (DCR = CTR0). Restores all
+    /// registers on exit. ~25 seconds total.
+    /// </summary>
+    public static List<string> RunDcrSweep()
+    {
+        var lines = new List<string>();
+        lines.Add($"=== IT5570 DCR / CTR0 Overdrive Sweep ({DateTime.Now:yyyy-MM-dd HH:mm:ss}) ===");
+        string lpcPath = Path.Combine(AppContext.BaseDirectory, "Assets", "LpcIO.bin");
+        IntPtr h = IntPtr.Zero;
+        timeBeginPeriod(1);
+        bool ctrChanged = false;
+        byte origCtr = 63, orig2 = 0, orig3 = 0;
+        try
+        {
+            if (Native.pawnio_open(out h) < 0 || h == IntPtr.Zero) { lines.Add("[FAIL] open"); return lines; }
+            var blob = File.ReadAllBytes(lpcPath);
+            if (Native.pawnio_load(h, blob, (UIntPtr)blob.Length) < 0) { lines.Add("[FAIL] load"); return lines; }
+            Native.pawnio_execute(h, "ioctl_select_slot", [1], (UIntPtr)1, null, UIntPtr.Zero, out _);
+            Native.pawnio_execute(h, "ioctl_find_bars", [], UIntPtr.Zero, null, UIntPtr.Zero, out _);
+
+            IteReadXram(h, 0x1801, out origCtr);
+            IteReadXram(h, 0x1804, out orig2);
+            IteReadXram(h, 0x1805, out orig3);
+            lines.Add($"ORIG: CTR0=0x{origCtr:X2} ({origCtr}), DCR2={orig2}, DCR3={orig3}");
+            lines.Add("Current 100% baseline = DCR 0x3F (63).");
+
+            void HoldAndMeasure(string label, byte ctrVal, byte dcrVal, int ms)
+            {
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                int f1min = 99999, f1max = 0, f2min = 99999, f2max = 0;
+                int lastRaw1 = -1, lastRaw2 = -1;
+                byte rb2 = 0, rb3 = 0;
+                long nextSample = 0;
+                while (sw.ElapsedMilliseconds < ms)
+                {
+                    IteWriteXram(h, 0x1804, dcrVal);
+                    IteWriteXram(h, 0x1805, dcrVal);
+                    if (sw.ElapsedMilliseconds >= nextSample)
+                    {
+                        IteReadXram(h, 0x1804, out rb2);
+                        IteReadXram(h, 0x1805, out rb3);
+                        if (IteReadXram(h, 0x049B, out byte f1h) && IteReadXram(h, 0x049C, out byte f1l))
+                        {
+                            int v = (f1h << 8) | f1l;
+                            lastRaw1 = v;
+                            if (v is > 0 and < 12000) { if (v < f1min) f1min = v; if (v > f1max) f1max = v; }
+                        }
+                        if (IteReadXram(h, 0x049D, out byte f2h) && IteReadXram(h, 0x049E, out byte f2l))
+                        {
+                            int v = (f2h << 8) | f2l;
+                            lastRaw2 = v;
+                            if (v is > 0 and < 12000) { if (v < f2min) f2min = v; if (v > f2max) f2max = v; }
+                        }
+                        nextSample = sw.ElapsedMilliseconds + 400;
+                    }
+                    Thread.Sleep(10);
+                }
+                lines.Add($"{label}: DCR=0x{dcrVal:X2} ({dcrVal}) CTR0=0x{ctrVal:X2} ({ctrVal}) -> rb DCR2=0x{rb2:X2} DCR3=0x{rb3:X2} | F1=[{f1min}..{f1max}] F2=[{f2min}..{f2max}] RPM | lastRaw F1={lastRaw1} F2={lastRaw2}");
+            }
+
+            foreach (byte dcr in new byte[] { 63, 112, 126, 127, 128, 130, 136, 144, 160, 63 })
+                HoldAndMeasure("sweep", origCtr, dcr, 2500);
+
+            // Test raising CTR0 (PWM period register) while keeping DCR constant / at max
+            IteWriteXram(h, 0x1801, 0xFF); ctrChanged = true;
+            IteReadXram(h, 0x1801, out byte ctrRb);
+            lines.Add($"After writing CTR0=0xFF -> readback 0x{ctrRb:X2}");
+            HoldAndMeasure("ctr255,dcr63", 0xFF, 63, 2500);
+            HoldAndMeasure("ctr255,dcr255", 0xFF, 255, 2500);
+
+            // Restore CTR0 and verify fans spin again at baseline
+            IteWriteXram(h, 0x1801, origCtr);
+            IteReadXram(h, 0x1801, out byte ctrRb2);
+            lines.Add($"After restoring CTR0=0x{origCtr:X2} -> readback 0x{ctrRb2:X2}");
+            HoldAndMeasure("restore,dcr63", origCtr, 63, 2500);
+        }
+        catch (Exception ex) { lines.Add($"[FAIL] {ex}"); }
+        finally
+        {
+            if (h != IntPtr.Zero)
+            {
+                if (ctrChanged) IteWriteXram(h, 0x1801, origCtr);
+                IteWriteXram(h, 0x1804, orig2);
+                IteWriteXram(h, 0x1805, orig3);
+                IteReadXram(h, 0x1801, out byte ctrFinal);
+                lines.Add($"RESTORED: CTR0=0x{ctrFinal:X2}, DCR2={orig2}, DCR3={orig3}");
+                Native.pawnio_close(h);
+            }
+            timeEndPeriod(1);
+        }
+        return lines;
+    }
+
     public static List<string> RunXramReadOnlyScan()
     {
         var lines = new List<string>();
