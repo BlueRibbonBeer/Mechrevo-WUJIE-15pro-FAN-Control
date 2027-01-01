@@ -1,9 +1,11 @@
 ﻿using System.ComponentModel;
+using System.IO;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Threading;
 using McrFanControl.Models;
 using McrFanControl.Services;
+using Microsoft.Win32;
 
 namespace McrFanControl;
 
@@ -28,6 +30,9 @@ public partial class MainWindow : Window
     private int _isPolling;
     private byte _lastAppliedPerfMode = 0xFF;
     private MoreWindow? _moreWindow;
+    private CurveFileData? _previewData;
+    private double _lastTempC;
+    private bool _lastTempValid;
 
     public MainWindow()
     {
@@ -154,7 +159,190 @@ public partial class MainWindow : Window
         CurveEditor.StartTemp = _config.Strategy.StartTempC;
         CurveEditor.SafetyTemp = _config.Strategy.SafetyTempC;
         CurveEditor.ShowStartTemp = _config.Strategy.StopBelowStartTemp;
+        CurveEditor.PreviewPoints = _previewData == null ? null : BuildPreviewCurve(editFan2);
+        CurveEditor.PreviewColor = Color.FromRgb(168, 85, 247);
+        CurveEditor.IsReadOnly = _previewData != null;
         CurveEditor.InvalidateVisual();
+        RefreshPreviewInfo();
+    }
+
+    // ----- Curve file save / load with preview & apply -----
+
+    private List<CurvePoint>? BuildPreviewCurve(bool editFan2)
+    {
+        if (_previewData == null) return null;
+        var pts = _previewData.Fan1;
+        return pts.Select(p => new CurvePoint(
+            Math.Round(Math.Clamp(p.Temperature, 30, 100)),
+            Math.Round(Math.Clamp(p.Speed, 0, 100)))).OrderBy(p => p.Temperature).ToList();
+    }
+
+    private void RefreshPreviewInfo()
+    {
+        if (_previewData == null)
+        {
+            PreviewBar.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        PreviewBar.Visibility = Visibility.Visible;
+        TxtPreviewTitle.Text = $"预览: {_previewData.Name}";
+        bool hasStrategy = _previewData.Strategy != null;
+        ChkPreviewStrategy.Visibility = hasStrategy ? Visibility.Visible : Visibility.Collapsed;
+        ChkPreviewStrategy.IsEnabled = hasStrategy;
+
+        if (!_lastTempValid)
+        {
+            TxtPreviewInfo.Text = "（等待温度数据…）";
+            return;
+        }
+
+        bool editFan2 = RbEditFan2.IsChecked == true && !_config.LinkFans;
+        var fanPts = editFan2 && _previewData.Fan2.Count > 0 ? _previewData.Fan2 : _previewData.Fan1;
+        var curve = fanPts.Select(p => new CurvePoint(
+            Math.Round(Math.Clamp(p.Temperature, 30, 100)),
+            Math.Round(Math.Clamp(p.Speed, 0, 100)))).OrderBy(p => p.Temperature).ToList();
+        double duty = FanCurveEngine.EvaluateCurve(curve, _lastTempC);
+        string fanTag = _config.LinkFans ? "双风扇" : (editFan2 ? "风扇2" : "风扇1");
+        TxtPreviewInfo.Text = $"{fanTag} 当前 {_lastTempC:F0}°C → 目标 {duty:F0}%（未应用）";
+    }
+
+    private void EnterPreview(CurveFileData data, string path)
+    {
+        _previewData = data;
+        ChkPreviewStrategy.IsChecked = data.Strategy != null;
+        RefreshCurveEditorBinding();
+        AppendLog($"[{DateTime.Now:HH:mm:ss}] 已载入曲线预览: {data.Name} ({Path.GetFileName(path)})，点「应用」生效，或「取消」放弃");
+    }
+
+    private void ExitPreview()
+    {
+        _previewData = null;
+        PreviewBar.Visibility = Visibility.Collapsed;
+        CurveEditor.PreviewPoints = null;
+        CurveEditor.IsReadOnly = false;
+        CurveEditor.InvalidateVisual();
+    }
+
+    private void BtnSaveCurve_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var dlg = new SaveFileDialog
+            {
+                Title = "保存曲线",
+                Filter = "MCR 曲线文件 (*.json)|*.json",
+                InitialDirectory = CurveFileService.EnsureDefaultDirectory(),
+                FileName = $"曲线-{DateTime.Now:yyyyMMdd-HHmm}.json",
+                DefaultExt = ".json",
+                AddExtension = true,
+                OverwritePrompt = true
+            };
+            if (dlg.ShowDialog(this) != true) return;
+            var (ok, msg) = CurveFileService.Save(dlg.FileName, _config, Path.GetFileNameWithoutExtension(dlg.FileName));
+            AppendLog($"[{DateTime.Now:HH:mm:ss}] {msg}");
+            if (!ok)
+                MessageBox.Show(this, msg, "保存曲线失败", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"[{DateTime.Now:HH:mm:ss}] 保存曲线异常: {ex.Message}");
+        }
+    }
+
+    private void BtnLoadCurve_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var dlg = new OpenFileDialog
+            {
+                Title = "载入曲线",
+                Filter = "MCR 曲线文件 (*.json)|*.json|所有文件 (*.*)|*.*",
+                InitialDirectory = CurveFileService.EnsureDefaultDirectory(),
+                CheckFileExists = true
+            };
+            if (dlg.ShowDialog(this) != true) return;
+
+            if (!CurveFileService.TryLoad(dlg.FileName, out var data, out string error) || data == null)
+            {
+                AppendLog($"[{DateTime.Now:HH:mm:ss}] 载入曲线失败: {error}");
+                MessageBox.Show(this, error, "载入曲线失败", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+            EnterPreview(data, dlg.FileName);
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"[{DateTime.Now:HH:mm:ss}] 载入曲线异常: {ex.Message}");
+        }
+    }
+
+    private void BtnPreviewApply_Click(object sender, RoutedEventArgs e)
+    {
+        if (_previewData == null) return;
+
+        bool editFan2 = RbEditFan2.IsChecked == true && !_config.LinkFans;
+        var f1 = CurveFileService.ToCurvePoints(_previewData.Fan1);
+        var f2 = CurveFileService.ToCurvePoints(_previewData.Fan2.Count > 0 ? _previewData.Fan2 : _previewData.Fan1);
+
+        if (_config.LinkFans)
+        {
+            var src = editFan2 ? f2 : f1;
+            _config.Fan1Curve = src.Select(p => p.Clone()).ToList();
+            _config.Fan2Curve = src.Select(p => p.Clone()).ToList();
+        }
+        else
+        {
+            _config.Fan1Curve = f1;
+            _config.Fan2Curve = f2;
+        }
+
+        bool applyStrategy = ChkPreviewStrategy.IsChecked == true && _previewData.Strategy != null;
+        if (applyStrategy)
+            ApplyPreviewStrategy(_previewData.Strategy!);
+
+        _curveEngine.Reset();
+        string name = _previewData.Name;
+        ExitPreview();
+        RefreshCurveEditorBinding();
+        _configService.Save(_config);
+        AppendLog($"[{DateTime.Now:HH:mm:ss}] 已应用曲线: {name}{(applyStrategy ? " + 温控策略" : " (仅曲线)")}，当前模式: {_config.Mode}");
+        if (_config.Mode != FanControlMode.CustomCurve)
+            AppendLog($"[{DateTime.Now:HH:mm:ss}] 提示: 当前不在「自定义曲线」模式，切换到该模式后新曲线才生效");
+        PollOnce();
+    }
+
+    private void ApplyPreviewStrategy(CurveFileStrategy src)
+    {
+        var s = _config.Strategy;
+        s.StartTempC = src.StartTempC;
+        s.StopBelowStartTemp = src.StopBelowStartTemp;
+        s.HysteresisC = src.HysteresisC;
+        s.SpinUpDelaySeconds = src.SpinUpDelaySeconds;
+        s.SpinDownDelaySeconds = src.SpinDownDelaySeconds;
+        s.SafetyTempC = src.SafetyTempC;
+        s.SafetyForceMax = src.SafetyForceMax;
+        s.MinActiveDutyPercent = src.MinActiveDutyPercent;
+
+        _uiReady = false;
+        ChkStopBelowStart.IsChecked = s.StopBelowStartTemp;
+        SliderStartTemp.Value = s.StartTempC;
+        SliderHysteresis.Value = s.HysteresisC;
+        SliderSpinUp.Value = s.SpinUpDelaySeconds;
+        SliderSpinDown.Value = s.SpinDownDelaySeconds;
+        SliderSafetyTemp.Value = s.SafetyTempC;
+        ChkSafetyForceMax.IsChecked = s.SafetyForceMax;
+        _uiReady = true;
+        UpdateStrategyLabels();
+    }
+
+    private void BtnPreviewCancel_Click(object sender, RoutedEventArgs e)
+    {
+        if (_previewData == null) return;
+        string name = _previewData.Name;
+        ExitPreview();
+        RefreshCurveEditorBinding();
+        AppendLog($"[{DateTime.Now:HH:mm:ss}] 已取消曲线预览: {name}");
     }
 
     private void UpdateStrategyLabels()
@@ -221,15 +409,19 @@ public partial class MainWindow : Window
 
             if (snap.TempValid)
             {
+                _lastTempC = snap.CpuTempC;
+                _lastTempValid = true;
                 TxtTemp.Text = $"{snap.CpuTempC:F1}";
                 TxtTempSource.Text = snap.TempSource;
                 CurveEditor.CurrentTemp = snap.CpuTempC;
             }
             else
             {
+                _lastTempValid = false;
                 TxtTemp.Text = "--";
                 TxtTempSource.Text = snap.TempSource;
             }
+            RefreshPreviewInfo();
 
             TxtCpuLoad.Text = $"{snap.CpuLoadPercent:F0}";
 
@@ -427,6 +619,11 @@ public partial class MainWindow : Window
         else if (RbCustomCurve.IsChecked == true) newMode = FanControlMode.CustomCurve;
         else if (RbManualFixed.IsChecked == true) newMode = FanControlMode.ManualFixed;
 
+        if (_previewData != null)
+        {
+            ExitPreview();
+        }
+
         _config.Mode = newMode;
         PanelManualSlider.Visibility = newMode == FanControlMode.ManualFixed ? Visibility.Visible : Visibility.Collapsed;
         _curveEngine.Reset();
@@ -581,6 +778,10 @@ public partial class MainWindow : Window
 
     private void ApplyCurvePreset(List<CurvePoint> preset, string name)
     {
+        if (_previewData != null)
+        {
+            ExitPreview();
+        }
         if (_config.LinkFans || RbEditFan1.IsChecked == true)
             _config.Fan1Curve = preset.Select(p => p.Clone()).ToList();
         if (_config.LinkFans || RbEditFan2.IsChecked == true)

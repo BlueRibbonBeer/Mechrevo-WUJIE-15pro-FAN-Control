@@ -273,6 +273,7 @@
                                 <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="*"/>
                                 <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
                             </Grid.RowDefinitions>
 
                             <Grid Grid.Row="0" Margin="0,0,0,10">
@@ -292,8 +293,36 @@
 
                             <controls:FanCurveEditor x:Name="CurveEditor" Grid.Row="1" MinHeight="200"/>
 
-                            <TextBlock Grid.Row="2" Text="左键拖动控制点 · 点击空白处添加点 · 右键删除点 · 黄色十字为当前温度实时位置"
-                                       FontSize="11" Foreground="{DynamicResource TextMuted}" Margin="0,8,0,0"/>
+                            <Grid Grid.Row="2" Margin="0,8,0,0">
+                                <TextBlock Text="左键拖动控制点 · 点击空白处添加点 · 右键删除点 · 黄色十字为当前温度实时位置"
+                                           FontSize="11" Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
+                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                    <Button Content="保存曲线…" Style="{StaticResource ActionButtonStyle}" Padding="9,3" FontSize="11" Margin="0,0,6,0" Click="BtnSaveCurve_Click"/>
+                                    <Button Content="载入曲线…" Style="{StaticResource ActionButtonStyle}" Padding="9,3" FontSize="11" Click="BtnLoadCurve_Click"/>
+                                </StackPanel>
+                            </Grid>
+
+                            <!-- Curve file preview bar (shown after loading a curve file, before applying) -->
+                            <Border x:Name="PreviewBar" Grid.Row="3" Visibility="Collapsed"
+                                    Margin="0,8,0,0" Padding="10,7"
+                                    Background="{DynamicResource AccentSoftBg}"
+                                    BorderBrush="{DynamicResource AccentSoftBorder}"
+                                    BorderThickness="1" CornerRadius="6">
+                                <Grid>
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <TextBlock x:Name="TxtPreviewTitle" Text="预览: 曲线.json" FontSize="11.5" FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource AccentText}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="180"/>
+                                        <CheckBox x:Name="ChkPreviewStrategy" Content="同时应用温控策略" FontSize="11" Margin="12,0,0,0"
+                                                  VerticalAlignment="Center"/>
+                                        <TextBlock x:Name="TxtPreviewInfo" Text="" FontSize="11" Margin="12,0,0,0"
+                                                   Foreground="{DynamicResource TextSecondary}" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                        <Button Content="应用" Style="{StaticResource ActionButtonStyle}" Padding="10,3" FontSize="11" Margin="0,0,6,0" Click="BtnPreviewApply_Click"/>
+                                        <Button Content="取消" Style="{StaticResource ActionButtonStyle}" Padding="10,3" FontSize="11" Click="BtnPreviewCancel_Click"/>
+                                    </StackPanel>
+                                </Grid>
+                            </Border>
                         </Grid>
                     </Border>
 
