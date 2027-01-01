@@ -63,7 +63,10 @@ public class IteEcService : IDisposable
 
     public bool IsReady { get; private set; }
     public ushort ChipId { get; private set; }
-    public byte PwmMax { get; private set; } = 0x3F;
+    /// <summary>PWM duty full scale: DCR is a 7-bit register (0x00..0x7F); >= 0x80 stops the fan.</summary>
+    public byte PwmMax { get; private set; } = HardwareDutyMax;
+    /// <summary>CTR0 (0x1801) register value, informational (PWM period/frequency related, not duty scale).</summary>
+    public byte Ctr0 { get; private set; } = 0x3F;
     public string LastError { get; private set; } = string.Empty;
 
     public static bool IsDriverInstalled => File.Exists(PawnIoLibPath);
@@ -126,9 +129,10 @@ public class IteEcService : IDisposable
                 }
 
                 if (ReadXramUnsafe(AddrCtr0, out byte ctr0) && ctr0 is >= 10 and <= 255)
-                    PwmMax = (byte)Math.Min((int)ctr0, HardwareDutyMax);
+                    Ctr0 = ctr0;
                 else
-                    PwmMax = 0x3F;
+                    Ctr0 = 0x3F;
+                PwmMax = HardwareDutyMax;
 
                 IsReady = true;
                 LastError = string.Empty;
@@ -178,53 +182,42 @@ public class IteEcService : IDisposable
     private static readonly Mutex EcMutex = new(false, @"Global\Access_EC");
 
     /// <summary>
-    /// Minimum non-zero duty (%) that reliably spins the fans. Below this the motors stall while
-    /// PWM is still asserted, which makes the EC firmware enter its fan-protection state and
-    /// continuously override DCR2/DCR3 (the "spin-stop-spin" pulsing).
-    /// </summary>
-    public const int MinSpinPercent = 25;
-
-    /// <summary>
-    /// DCR is a 7-bit duty register: 0x00..0x7F. Writing bit7 (>= 0x80) makes the fan stop.
-    /// DCR = PwmMax (CTR0, 63 on this board) corresponds to the classic "100%"; values 64..127
-    /// spin the fans noticeably faster (~6500/4900 RPM vs ~3850/2950 RPM).
+    /// DCR is a 7-bit duty register: 0x00..0x7F (0..127). Writing bit7 (>= 0x80) makes the fan stop.
+    /// 100% now maps linearly to DCR 127 (true maximum, ~6500/4900+ RPM), while the old "100%" (CTR0 = 63)
+    /// corresponds to about 50%.
     /// </summary>
     public const int HardwareDutyMax = 0x7F;
 
-    /// <summary>Extended slider range when "unlock over 100%" is enabled (200% -> DCR 127).</summary>
-    public const int OverdriveMaxPercent = 200;
+    /// <summary>Upper end of the UI percentage scale (0..100%).</summary>
+    public const int MaxPercent = 100;
+
+    /// <summary>
+    /// Minimum non-zero duty (%) that reliably spins the fans. ~13% = DCR 17, roughly the same minimum
+    /// speed as the old 25% of a 63 full scale; below this the motors stall.
+    /// </summary>
+    public const int MinSpinPercent = 13;
 
     /// <summary>Turns 0 into 0 (intentional stop) and floors any non-zero target to MinSpinPercent.</summary>
     public static int ApplyDutyFloor(int percent)
     {
-        percent = Math.Clamp(percent, 0, OverdriveMaxPercent);
+        percent = Math.Clamp(percent, 0, MaxPercent);
         return percent == 0 ? 0 : Math.Max(percent, MinSpinPercent);
     }
 
-    /// <summary>
-    /// Maps UI percent to raw DCR preserving the existing 0..100% scale (0..PwmMax = 0..63):
-    /// 101..200% linearly extends into DCR PwmMax+1..127. Never returns >= 0x80.
-    /// </summary>
-    public static byte PercentToRaw(int percent, int baseMax)
+    /// <summary>Maps UI percent (0..100) linearly to raw DCR (0..127). Never returns >= 0x80.</summary>
+    public static byte PercentToRaw(int percent)
     {
         percent = ApplyDutyFloor(percent);
         if (percent == 0) return 0;
-        baseMax = Math.Clamp(baseMax, 1, HardwareDutyMax);
-        double raw = percent <= 100
-            ? percent * baseMax / 100.0
-            : baseMax + (percent - 100) * (HardwareDutyMax - baseMax) / 100.0;
-        return (byte)Math.Clamp((int)Math.Round(raw), 0, HardwareDutyMax);
+        int raw = (int)Math.Round(percent * HardwareDutyMax / 100.0);
+        return (byte)Math.Clamp(raw, 0, HardwareDutyMax);
     }
 
     /// <summary>Inverse of <see cref="PercentToRaw"/> for duty readback.</summary>
-    public static int RawToPercent(byte raw, int baseMax)
+    public static int RawToPercent(byte raw)
     {
-        baseMax = Math.Clamp(baseMax, 1, HardwareDutyMax);
         raw = (byte)Math.Min((int)raw, HardwareDutyMax);
-        double percent = raw <= baseMax
-            ? raw * 100.0 / baseMax
-            : 100.0 + (raw - baseMax) * 100.0 / (HardwareDutyMax - baseMax);
-        return (int)Math.Round(Math.Clamp(percent, 0, OverdriveMaxPercent));
+        return (int)Math.Round(Math.Clamp(raw * 100.0 / HardwareDutyMax, 0, MaxPercent));
     }
 
     /// <summary>
@@ -316,8 +309,8 @@ public class IteEcService : IDisposable
                 if (ReadXramUnsafe(AddrFan1Dcr, out byte d1) &&
                     ReadXramUnsafe(AddrFan2Dcr, out byte d2))
                 {
-                    int p1 = RawToPercent(d1, PwmMax);
-                    int p2 = RawToPercent(d2, PwmMax);
+                    int p1 = RawToPercent(d1);
+                    int p2 = RawToPercent(d2);
                     return (true, p1, p2);
                 }
                 return (false, 0, 0);
@@ -334,8 +327,8 @@ public class IteEcService : IDisposable
             if (!IsReady && !Open()) return false;
             return WithEcMutex(() =>
             {
-                byte raw1 = PercentToRaw(f1, PwmMax);
-                byte raw2 = PercentToRaw(f2, PwmMax);
+                byte raw1 = PercentToRaw(f1);
+                byte raw2 = PercentToRaw(f2);
                 bool ok1 = WriteXramUnsafe(AddrFan1Dcr, raw1);
                 bool ok2 = WriteXramUnsafe(AddrFan2Dcr, raw2);
                 return ok1 && ok2;
