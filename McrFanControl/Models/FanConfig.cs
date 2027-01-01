@@ -69,6 +69,8 @@ public class FanConfig
     public FanControlMode Mode { get; set; } = FanControlMode.AutoEc;
     public int ManualFan1Percent { get; set; } = 50;
     public int ManualFan2Percent { get; set; } = 50;
+    /// <summary>When true the manual sliders extend to 200% (DCR 64..127 overdrive).</summary>
+    public bool EnableOverdrive { get; set; } = false;
     public int PollIntervalMs { get; set; } = 1500;
     public bool LinkFans { get; set; } = true;
     public bool RestoreAutoOnExit { get; set; } = true;

@@ -235,7 +235,7 @@
 
                             <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,10,0">
                                 <TextBlock Text="风扇 1" FontSize="12" Foreground="{DynamicResource Fan1Brush}" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                                <TextBlock x:Name="TxtManualFan1Val" Text="50%" Width="36" TextAlignment="Right" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource Fan1Brush}" VerticalAlignment="Center" Margin="6,0,0,0"/>
+                                <TextBlock x:Name="TxtManualFan1Val" Text="50%" Width="44" TextAlignment="Right" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource Fan1Brush}" VerticalAlignment="Center" Margin="6,0,0,0"/>
                             </StackPanel>
                             <Slider x:Name="SliderManualFan1" Grid.Column="1" Minimum="0" Maximum="100"
                                     TickFrequency="1" SmallChange="1" LargeChange="5" IsSnapToTickEnabled="True"
@@ -244,15 +244,20 @@
 
                             <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,10,0">
                                 <TextBlock Text="风扇 2" FontSize="12" Foreground="{DynamicResource Fan2Brush}" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                                <TextBlock x:Name="TxtManualFan2Val" Text="50%" Width="36" TextAlignment="Right" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource Fan2Brush}" VerticalAlignment="Center" Margin="6,0,0,0"/>
+                                <TextBlock x:Name="TxtManualFan2Val" Text="50%" Width="44" TextAlignment="Right" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource Fan2Brush}" VerticalAlignment="Center" Margin="6,0,0,0"/>
                             </StackPanel>
                             <Slider x:Name="SliderManualFan2" Grid.Column="4" Minimum="0" Maximum="100"
                                     TickFrequency="1" SmallChange="1" LargeChange="5" IsSnapToTickEnabled="True"
                                     Foreground="{DynamicResource Fan2Brush}"
                                     Value="50" VerticalAlignment="Center" ValueChanged="SliderManualFan2_ValueChanged"/>
 
-                            <CheckBox x:Name="ChkManualLinkFans" Grid.Column="6" Content="同步双风扇"
-                                      VerticalAlignment="Center" Checked="ChkLinkFans_Changed" Unchecked="ChkLinkFans_Changed"/>
+                            <StackPanel Grid.Column="6" Orientation="Horizontal" VerticalAlignment="Center">
+                                <CheckBox x:Name="ChkManualLinkFans" Content="同步双风扇"
+                                          VerticalAlignment="Center" Checked="ChkLinkFans_Changed" Unchecked="ChkLinkFans_Changed"/>
+                                <CheckBox x:Name="ChkManualOverdrive" Content="解锁 100% 以上 (最高 200%)" Margin="10,0,0,0"
+                                          ToolTip="将滑块上限扩展到 200%：100% 以上映射到 IT5570 DCR 64..127（约 6500 RPM 极速），100% 及以下行为不变"
+                                          VerticalAlignment="Center" Checked="ChkOverdrive_Changed" Unchecked="ChkOverdrive_Changed"/>
+                            </StackPanel>
                         </Grid>
                     </StackPanel>
                 </Border>

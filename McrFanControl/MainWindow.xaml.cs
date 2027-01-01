@@ -106,9 +106,17 @@ public partial class MainWindow : Window
         RbEditFan2.IsEnabled = !_config.LinkFans;
         if (_config.LinkFans) RbEditFan1.IsChecked = true;
 
+        bool overdrive = _config.EnableOverdrive;
+        ChkManualOverdrive.IsChecked = overdrive;
+        double sliderMax = overdrive ? IteEcService.OverdriveMaxPercent : 100;
+        SliderManualFan1.Maximum = sliderMax;
+        SliderManualFan2.Maximum = sliderMax;
+        _config.ManualFan1Percent = Math.Clamp(_config.ManualFan1Percent, 0, (int)sliderMax);
+        _config.ManualFan2Percent = Math.Clamp(_config.ManualFan2Percent, 0, (int)sliderMax);
+
         _syncingSliders = true;
-        SliderManualFan1.Value = Math.Clamp(_config.ManualFan1Percent, 0, 100);
-        SliderManualFan2.Value = Math.Clamp(_config.ManualFan2Percent, 0, 100);
+        SliderManualFan1.Value = _config.ManualFan1Percent;
+        SliderManualFan2.Value = _config.ManualFan2Percent;
         TxtManualFan1Val.Text = $"{_config.ManualFan1Percent}%";
         TxtManualFan2Val.Text = $"{_config.ManualFan2Percent}%";
         _syncingSliders = false;
@@ -297,7 +305,7 @@ public partial class MainWindow : Window
             {
                 TxtDecisionReason.Text = _config.SafeReadOnlyMode
                     ? $"[模拟] IT5570 F1:{f1}% F2:{f2}%"
-                    : $"IT5570 直控 F1:{f1}% / F2:{f2}%";
+                    : $"IT5570 直控 F1:{f1}% / F2:{f2}%{OverdriveTag(f1, f2)}";
 
                 if (!_config.SafeReadOnlyMode)
                     StartOrUpdatePwmHold(f1, f2);
@@ -523,11 +531,14 @@ public partial class MainWindow : Window
         {
             TxtDecisionReason.Text = _config.SafeReadOnlyMode
                 ? $"[模拟] IT5570 F1:{f1}% F2:{f2}%"
-                : $"IT5570 直控 F1:{f1}% / F2:{f2}%";
+                : $"IT5570 直控 F1:{f1}% / F2:{f2}%{OverdriveTag(f1, f2)}";
             if (!_config.SafeReadOnlyMode)
                 StartOrUpdatePwmHold(f1, f2);
         }
     }
+
+    private static string OverdriveTag(int f1, int f2) =>
+        Math.Max(f1, f2) > 100 ? " (极速)" : string.Empty;
 
     private void OnCurveChanged()
     {
@@ -570,6 +581,31 @@ public partial class MainWindow : Window
     {
         if (!_uiReady) return;
         RefreshCurveEditorBinding();
+    }
+
+    private void ChkOverdrive_Changed(object sender, RoutedEventArgs e)
+    {
+        if (!_uiReady) return;
+        bool on = ChkManualOverdrive.IsChecked == true;
+        _config.EnableOverdrive = on;
+
+        double max = on ? IteEcService.OverdriveMaxPercent : 100;
+        _syncingSliders = true;
+        SliderManualFan1.Maximum = max;
+        SliderManualFan2.Maximum = max;
+        int p1 = Math.Min(_config.ManualFan1Percent, (int)max);
+        int p2 = Math.Min(_config.ManualFan2Percent, (int)max);
+        _config.ManualFan1Percent = p1;
+        _config.ManualFan2Percent = p2;
+        SliderManualFan1.Value = p1;
+        SliderManualFan2.Value = p2;
+        TxtManualFan1Val.Text = $"{p1}%";
+        TxtManualFan2Val.Text = $"{p2}%";
+        _syncingSliders = false;
+
+        ApplyManualTargetInstant();
+        ScheduleSave();
+        AppendLog($"[{DateTime.Now:HH:mm:ss}] 解锁 100% 以上: {(on ? "开启 (滑块上限 200%)" : "关闭 (滑块上限 100%)")}");
     }
 
     private void BtnPresetQuiet_Click(object sender, RoutedEventArgs e) => ApplyCurvePreset(FanConfig.CreateDefaultQuietCurve(), "静音预设");
