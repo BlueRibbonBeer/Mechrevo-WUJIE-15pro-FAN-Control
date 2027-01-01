@@ -269,12 +269,14 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (_config.Mode is FanControlMode.Quiet or FanControlMode.Balanced)
+        if (_config.Mode is FanControlMode.Quiet or FanControlMode.Balanced or FanControlMode.Performance)
         {
             StopPwmHold();
             var (label, hwMode) = _config.Mode switch
             {
                 FanControlMode.Quiet => ("静音", MifsWmiService.PerfModeQuiet),
+                FanControlMode.Balanced => ("均衡", MifsWmiService.PerfModeBalanced),
+                FanControlMode.Performance => ("狂暴", MifsWmiService.PerfModePerformance),
                 _ => ("均衡", MifsWmiService.PerfModeBalanced)
             };
             TxtTargetDuty.Text = label;
@@ -283,40 +285,6 @@ public partial class MainWindow : Window
                 ? "仅监控模式(未下发)"
                 : $"WMI 0x08 = {hwMode}";
             CurveEditor.CurrentDuty = snap.TempValid ? FanCurveEngine.EvaluateCurve(_config.Fan1Curve, snap.CpuTempC) : 0;
-            return;
-        }
-
-        if (_config.Mode == FanControlMode.Performance)
-        {
-            // 狂暴模式: drive both fans to true hardware maximum (100% -> DCR 127) when direct
-            // PWM is available; fall back to the WMI performance tier otherwise.
-            CurveEditor.CurrentDuty = 100;
-            if (_iteEc.IsReady)
-            {
-                TxtTargetDuty.Text = "100";
-                TxtTargetDutyUnit.Text = " %";
-                if (_config.SafeReadOnlyMode)
-                {
-                    TxtDecisionReason.Text = "[模拟] 狂暴: IT5570 满速 (100% / DCR 127)";
-                    StopPwmHold();
-                }
-                else
-                {
-                    TxtDecisionReason.Text = "狂暴: IT5570 直控满速 F1:100% / F2:100%";
-                    StartOrUpdatePwmHold(100, 100);
-                }
-            }
-            else
-            {
-                StopPwmHold();
-                TxtTargetDuty.Text = "狂暴";
-                TxtTargetDutyUnit.Text = "";
-                TxtDecisionReason.Text = _config.SafeReadOnlyMode
-                    ? "仅监控模式(未下发)"
-                    : $"WMI 0x08 = {MifsWmiService.PerfModePerformance}";
-                if (!_config.SafeReadOnlyMode)
-                    ApplyHardwareTier(MifsWmiService.PerfModePerformance, "狂暴模式(WMI 回退)");
-            }
             return;
         }
 
@@ -483,10 +451,7 @@ public partial class MainWindow : Window
                     _lastAppliedPerfMode = MifsWmiService.PerfModeBalanced;
                     break;
                 case FanControlMode.Performance:
-                    if (_iteEc.IsReady)
-                        AppendLog($"[{DateTime.Now:HH:mm:ss}] 已进入狂暴模式: IT5570 双风扇满速直控 (100% = DCR 127)");
-                    else
-                        AppendLog($"[{DateTime.Now:HH:mm:ss}] 已进入狂暴模式: WMI 0x08=1 (无 IT5570 直控)");
+                    StopPwmHold();
                     _wmi.SetPerformanceMode(MifsWmiService.PerfModePerformance);
                     _lastAppliedPerfMode = MifsWmiService.PerfModePerformance;
                     break;
