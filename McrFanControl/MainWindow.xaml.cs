@@ -1,6 +1,8 @@
 ﻿using System.ComponentModel;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
 using McrFanControl.Models;
@@ -33,6 +35,10 @@ public partial class MainWindow : Window
     private CurveFileData? _previewData;
     private double _lastTempC;
     private bool _lastTempValid;
+    private uint _taskbarCreatedMsg;
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint RegisterWindowMessage(string lpString);
 
     public MainWindow()
     {
@@ -93,7 +99,37 @@ public partial class MainWindow : Window
         _timer.Tick += Timer_Tick;
         _timer.Start();
 
+        SourceInitialized += MainWindow_SourceInitialized;
+        SystemEvents.PowerModeChanged += SystemEvents_PowerModeChanged;
+
         PollOnce();
+    }
+
+    private void MainWindow_SourceInitialized(object? sender, EventArgs e)
+    {
+        _taskbarCreatedMsg = RegisterWindowMessage("TaskbarCreated");
+        if (PresentationSource.FromVisual(this) is HwndSource src)
+        {
+            src.AddHook(WndProc);
+        }
+    }
+
+    private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (_taskbarCreatedMsg != 0 && (uint)msg == _taskbarCreatedMsg)
+        {
+            // Explorer restarted: re-register tray icon so it never vanishes
+            _trayService.EnsureVisible();
+        }
+        return IntPtr.Zero;
+    }
+
+    private void SystemEvents_PowerModeChanged(object sender, PowerModeChangedEventArgs e)
+    {
+        if (e.Mode == PowerModes.Resume)
+        {
+            Dispatcher.BeginInvoke(() => _trayService.EnsureVisible());
+        }
     }
 
     private void LoadConfigToUi()
@@ -944,10 +980,16 @@ public partial class MainWindow : Window
 
     private void RestoreFromTray()
     {
+        _trayService.EnsureVisible();
         Show();
         if (WindowState == WindowState.Minimized)
             WindowState = WindowState.Normal;
+        // Briefly toggle Topmost so Windows reliably brings it to the foreground across virtual desktops/focus steal lock
+        bool wasTopmost = Topmost;
+        Topmost = true;
+        Topmost = wasTopmost;
         Activate();
+        Focus();
     }
 
     private void ExitApplication()
@@ -968,15 +1010,22 @@ public partial class MainWindow : Window
         StopPwmHold();
         _saveTimer.Stop();
         _timer.Stop();
+        SystemEvents.PowerModeChanged -= SystemEvents_PowerModeChanged;
         if (_config.RestoreAutoOnExit && !_config.SafeReadOnlyMode)
         {
             _wmi.SetPerformanceMode(MifsWmiService.PerfModeBalanced);
         }
         _configService.Save(_config);
+        if (_moreWindow != null)
+        {
+            _moreWindow.Close();
+            _moreWindow = null;
+        }
         _trayService.Dispose();
         _themeService.Dispose();
         _amdTctl.Dispose();
         _iteEc.Dispose();
         _wmi.Dispose();
+        Application.Current?.Shutdown();
     }
 }

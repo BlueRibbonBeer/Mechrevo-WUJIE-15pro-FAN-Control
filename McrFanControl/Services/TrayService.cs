@@ -92,6 +92,17 @@ public class TrayService : IDisposable
         _notifyIcon.Icon = _staticIcon;
     }
 
+    public void EnsureVisible()
+    {
+        if (_disposed) return;
+        try
+        {
+            _notifyIcon.Visible = false;
+            _notifyIcon.Visible = true;
+        }
+        catch { }
+    }
+
     public void UpdateTooltip(string text)
     {
         if (_disposed) return;

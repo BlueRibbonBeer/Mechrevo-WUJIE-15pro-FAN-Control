@@ -228,14 +228,18 @@ public partial class App : Application
         {
             while (!token.IsCancellationRequested)
             {
-                if (_showWindowEvent.WaitOne(250))
+                try
                 {
-                    Dispatcher.BeginInvoke(() =>
+                    if (_showWindowEvent.WaitOne(250))
                     {
-                        if (MainWindow is MainWindow mw)
-                            mw.BringToFront();
-                    });
+                        Dispatcher.BeginInvoke(() =>
+                        {
+                            if (MainWindow is MainWindow mw)
+                                mw.BringToFront();
+                        });
+                    }
                 }
+                catch { }
             }
         }, token);
     }
