@@ -31,10 +31,10 @@ public class MifsWmiService : IDisposable
     public const byte CmdMaxFanSwitch = 0x14;
     public const byte CmdFanPwmDuty = 0x15;
 
-    // Bitland/MIFS SystemPerMode (0x08) mapping verified on MECHREVO WUJIE15 PRO (T153_HPT_V03):
-    // Firmware accepts 0, 1, 2 (setting 3 clamps back to 2).
-    public const byte PerfModeBalanced = 0;
-    public const byte PerfModePerformance = 1;
+    // Bitland/MIFS SystemPerMode (0x08) mapping verified against live OSD on WUJIE15 PRO (T153_HPT_V03):
+    // 0 = 狂暴 (3rd gear), 1 = 均衡 (2nd gear), 2 = 静音 (1st gear). Setting 3 clamps back to 2.
+    public const byte PerfModePerformance = 0;
+    public const byte PerfModeBalanced = 1;
     public const byte PerfModeQuiet = 2;
 
     private readonly object _lock = new();
@@ -157,8 +157,8 @@ public class MifsWmiService : IDisposable
         var res = InvokeRaw(OpSet, CmdPerformanceMode, [mode]);
         var label = mode switch
         {
-            PerfModeBalanced => "均衡(0)",
-            PerfModePerformance => "性能/狂暴(1)",
+            PerfModePerformance => "狂暴(0)",
+            PerfModeBalanced => "均衡(1)",
             PerfModeQuiet => "静音(2)",
             _ => $"模式({mode})"
         };
